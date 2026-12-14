@@ -48,16 +48,16 @@ defmodule SuperWorker.Pool.FunctionChain do
 
     cond do
       not Keyword.has_key?(opts, :chain) ->
-        {:error, {:missing, :chain}}
+        {:error, {:invalid_options, {:missing, :chain}}}
 
       not Executor.valid_chain_spec?(Keyword.get(opts, :chain)) ->
-        {:error, {:invalid, {:chain, Keyword.get(opts, :chain)}}}
+        {:error, {:invalid_options, {:chain, Keyword.get(opts, :chain)}}}
 
       not Executor.valid_run_opts?(Keyword.get(opts, :run_opts, [])) ->
-        {:error, {:invalid, {:run_opts, Keyword.get(opts, :run_opts)}}}
+        {:error, {:invalid_options, {:run_opts, Keyword.get(opts, :run_opts)}}}
 
       on_error not in [:error, :retry] ->
-        {:error, {:invalid, {:on_error, on_error}}}
+        {:error, {:invalid_options, {:on_error, on_error}}}
 
       true ->
         {:ok,
@@ -69,7 +69,7 @@ defmodule SuperWorker.Pool.FunctionChain do
     end
   end
 
-  def init(other), do: {:error, {:invalid_worker_opts, other}}
+  def init(other), do: {:error, {:invalid_options, {:invalid_worker_opts, other}}}
 
   @impl true
   def handle_job(job, state) do

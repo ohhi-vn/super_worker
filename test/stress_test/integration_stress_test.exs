@@ -17,7 +17,7 @@ defmodule SuperWorker.StressTest.IntegrationStressTest do
 
   alias SuperWorker.Supervisor, as: Sup
 
-  @moduletag :capture_log
+  @moduletag capture_log: true, workload: true
   @default_timeout 60_000
 
   # ---------------------------------------------------------------------------
@@ -120,11 +120,28 @@ defmodule SuperWorker.StressTest.IntegrationStressTest do
     assert ok_count == total_pings, "Phase 1: Expected #{total_pings} pongs, got #{ok_count}"
 
     # Phase 2: Crash all workers and verify respawn
+    pids_before =
+      Map.new(1..num_workers, fn i ->
+        {:ok, pid} = Sup.get_pid_standalone_worker(sup_id, {ref, i})
+        {i, pid}
+      end)
+
     for i <- 1..num_workers do
       Sup.send_to_standalone_worker(sup_id, {ref, i}, :crash)
     end
 
-    Process.sleep(500)
+    WaitUntil.wait_until(
+      fn ->
+        Enum.all?(1..num_workers, fn i ->
+          case Sup.get_pid_standalone_worker(sup_id, {ref, i}) do
+            {:ok, pid} -> pid != pids_before[i]
+            _ -> false
+          end
+        end)
+      end,
+      timeout: 30_000,
+      message: "all standalone workers restarted after crash phase"
+    )
 
     # Phase 3: Verify all workers recovered
     recovered =
@@ -198,7 +215,16 @@ defmodule SuperWorker.StressTest.IntegrationStressTest do
     assert total_received > 0, "Expected some messages to be received, got #{total_received}"
 
     # Verify worker recovered
-    Process.sleep(300)
+    WaitUntil.wait_until(
+      fn ->
+        case Sup.get_pid_standalone_worker(sup_id, worker_id) do
+          {:ok, pid} -> Process.alive?(pid)
+          _ -> false
+        end
+      end,
+      message: "crashed standalone worker recovered"
+    )
+
     Sup.send_to_standalone_worker(sup_id, worker_id, {:ping, self()})
     assert_receive {:pong, _}, 2_000
   end
@@ -275,11 +301,35 @@ defmodule SuperWorker.StressTest.IntegrationStressTest do
     end
 
     # Phase 2: Crash half the workers
+    crashed_pids =
+      Map.new(1..div(num_workers, 2), fn i ->
+        {:ok, pid} = Sup.get_pid_group_worker(sup_id, group_id, i)
+        {i, pid}
+      end)
+
     for i <- 1..div(num_workers, 2) do
       Sup.send_to_group_worker(sup_id, group_id, i, :crash)
     end
 
-    Process.sleep(500)
+    WaitUntil.wait_until(
+      fn ->
+        Enum.all?(1..num_workers, fn i ->
+          case Sup.get_pid_group_worker(sup_id, group_id, i) do
+            {:ok, pid} ->
+              if Map.has_key?(crashed_pids, i) do
+                pid != crashed_pids[i]
+              else
+                Process.alive?(pid)
+              end
+
+            _ ->
+              false
+          end
+        end)
+      end,
+      timeout: 30_000,
+      message: "all group workers recovered after crash phase"
+    )
 
     # Phase 3: Verify all workers recovered
     for i <- 1..num_workers do
@@ -324,8 +374,19 @@ defmodule SuperWorker.StressTest.IntegrationStressTest do
     assert_receive {:result, :hello}, 1_000
 
     # Crash the target - should trigger one_for_all restart
+    {:ok, pid_before} = Sup.get_pid_group_worker(sup_id, group_id, 1)
     Sup.send_to_group_worker(sup_id, group_id, :crash_target, :crash)
-    Process.sleep(800)
+
+    WaitUntil.wait_until(
+      fn ->
+        case Sup.get_pid_group_worker(sup_id, group_id, 1) do
+          {:ok, pid} -> pid != pid_before
+          _ -> false
+        end
+      end,
+      timeout: 30_000,
+      message: "worker 1 restarted by one_for_all"
+    )
 
     # Worker 1 should have restarted (state cleared)
     Sup.send_to_group_worker(sup_id, group_id, 1, {:get, :test, self()})
@@ -414,7 +475,10 @@ defmodule SuperWorker.StressTest.IntegrationStressTest do
         Sup.add_chain_worker(sup_id, chain_id, {MyTest, :task, []}, id: i)
     end
 
-    Process.sleep(100)
+    WaitUntil.wait_until(
+      fn -> match?({:ok, num_workers}, Sup.count_workers_in_chain(sup_id, chain_id)) end,
+      message: "chain workers registered"
+    )
 
     # Send messages through chain continuously
     for _ <- 1..num_messages do
@@ -450,7 +514,15 @@ defmodule SuperWorker.StressTest.IntegrationStressTest do
       end
     end
 
-    Process.sleep(100)
+    WaitUntil.wait_until(
+      fn ->
+        Enum.all?(1..num_chains, fn c ->
+          match?({:ok, workers_per_chain}, Sup.count_workers_in_chain(sup_id, {ref, c}))
+        end)
+      end,
+      timeout: 30_000,
+      message: "all chains fully registered"
+    )
 
     # Send messages to all chains in parallel
     for c <- 1..num_chains do
@@ -503,7 +575,10 @@ defmodule SuperWorker.StressTest.IntegrationStressTest do
         Sup.add_chain_worker(sup_id, chain_id, {MyTest, :task, []}, id: i)
     end
 
-    Process.sleep(100)
+    WaitUntil.wait_until(
+      fn -> match?({:ok, num_workers}, Sup.count_workers_in_chain(sup_id, chain_id)) end,
+      message: "chain workers registered"
+    )
 
     # Verify chain works
     {:ok, _} = Sup.send_to_chain(sup_id, chain_id, 1)
@@ -511,7 +586,11 @@ defmodule SuperWorker.StressTest.IntegrationStressTest do
 
     # Remove entire chain
     Sup.remove_chain(sup_id, chain_id)
-    Process.sleep(100)
+
+    WaitUntil.wait_until(
+      fn -> match?({:error, :chain_not_found}, Sup.count_workers_in_chain(sup_id, chain_id)) end,
+      message: "chain removed"
+    )
 
     # Recreate chain with same ID
     {:ok, _} =
@@ -526,7 +605,10 @@ defmodule SuperWorker.StressTest.IntegrationStressTest do
         Sup.add_chain_worker(sup_id, chain_id, {MyTest, :task, []}, id: i)
     end
 
-    Process.sleep(100)
+    WaitUntil.wait_until(
+      fn -> match?({:ok, num_workers}, Sup.count_workers_in_chain(sup_id, chain_id)) end,
+      message: "recreated chain workers registered"
+    )
 
     # Chain should work again
     {:ok, _} = Sup.send_to_chain(sup_id, chain_id, 1)
@@ -574,7 +656,10 @@ defmodule SuperWorker.StressTest.IntegrationStressTest do
         Sup.add_chain_worker(sup_id, {ref, :chain}, {MyTest, :task, []}, id: i)
     end
 
-    Process.sleep(200)
+    WaitUntil.wait_until(
+      fn -> match?({:ok, 3}, Sup.count_workers_in_chain(sup_id, {ref, :chain})) end,
+      message: "chain workers registered"
+    )
 
     # Run concurrent operations sequentially to avoid race conditions
     # Task 1: Standalone pings
@@ -622,8 +707,18 @@ defmodule SuperWorker.StressTest.IntegrationStressTest do
     assert chain_ok == 10, "Chain messages failed"
 
     # Task 4: Crash and recover standalone worker
+    {:ok, pid_before} = Sup.get_pid_standalone_worker(sup_id, {ref, :standalone, 5})
     Sup.send_to_standalone_worker(sup_id, {ref, :standalone, 5}, :crash)
-    Process.sleep(300)
+
+    WaitUntil.wait_until(
+      fn ->
+        case Sup.get_pid_standalone_worker(sup_id, {ref, :standalone, 5}) do
+          {:ok, pid} -> pid != pid_before
+          _ -> false
+        end
+      end,
+      message: "standalone worker recovered after crash"
+    )
 
     Sup.send_to_standalone_worker(sup_id, {ref, :standalone, 5}, {:ping, self()})
     assert_receive {:pong, _}, 2_000, "Standalone crash recovery failed"
@@ -676,7 +771,10 @@ defmodule SuperWorker.StressTest.IntegrationStressTest do
         Sup.add_chain_worker(sup_id, {ref, :chain}, {MyTest, :task, []}, id: i)
     end
 
-    Process.sleep(200)
+    WaitUntil.wait_until(
+      fn -> match?({:ok, 3}, Sup.count_workers_in_chain(sup_id, {ref, :chain})) end,
+      message: "chain workers registered"
+    )
 
     # Run sustained load with periodic crashes
     crash_interval = 3

@@ -1,5 +1,11 @@
 # Chain Baseline (pre-change)
 
+> **Historical record (annotated 2026-12-14):** kept for the
+> `improve-chain-perf-and-errors` history only. The `bench_main.exs` row
+> below is dominated by a fixed `Process.sleep(500)` and is not a
+> performance gate. Current reproducible suite and baselines live in
+> `benchmarks/perf_suite.exs` and `benchmarks/BASELINE.md`.
+
 Recorded before `improve-chain-perf-and-errors` changes. Machine: darwin, Erlang/OTP 27, Elixir 1.20.4.
 
 ## `mix run benchmarks/bench_main.exs`

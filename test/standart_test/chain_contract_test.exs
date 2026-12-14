@@ -25,15 +25,15 @@ defmodule SuperWorker.Supervisor.ChainContractTest do
     assert {:ok, %Chain{id: :c1, send_type: :round_robin}} =
              Chain.check_options(id: :c1, send_type: :round_robin)
 
-    assert {:error, {:invalid_send_type, :smoke_signals}} =
+    assert {:error, {:invalid_options, {:invalid_send_type, :smoke_signals}}} =
              Chain.check_options(id: :c1, send_type: :smoke_signals)
   end
 
-  test "get_worker/2 returns the worker or :not_found", %{chain: chain} do
+  test "get_worker/2 returns the worker or :worker_not_found", %{chain: chain} do
     chain = add!(chain, 1)
 
     assert {:ok, %Worker{id: 1, order: 1}} = Chain.get_worker(chain, 1)
-    assert {:error, :not_found} = Chain.get_worker(chain, :missing)
+    assert {:error, :worker_not_found} = Chain.get_worker(chain, :missing)
   end
 
   test "worker_exists?/2 is true for members and false otherwise", %{chain: chain} do
@@ -53,7 +53,7 @@ defmodule SuperWorker.Supervisor.ChainContractTest do
 
   test "add_worker/2 appends a node and rejects a duplicate id", %{chain: chain} do
     assert {:ok, chain} = Chain.add_worker(chain, chain_node(1))
-    assert {:error, :already_exists} = Chain.add_worker(chain, chain_node(1))
+    assert {:error, :worker_already_exists} = Chain.add_worker(chain, chain_node(1))
     assert Chain.count_workers(chain) == 1
   end
 
@@ -98,7 +98,7 @@ defmodule SuperWorker.Supervisor.ChainContractTest do
     chain = add!(chain, 1)
 
     assert {:ok, ^chain} = Chain.kill_worker(chain, 1)
-    assert {:error, :not_found} = Chain.kill_worker(chain, 1)
+    assert {:error, :worker_not_found} = Chain.kill_worker(chain, 1)
   end
 
   test "remove_all_workers/1 removes every node", %{chain: chain} do

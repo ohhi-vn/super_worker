@@ -65,7 +65,7 @@ Supervisor options:
   id: :sup1,                # atom id, used by every API call
   num_partitions: 2,        # default: System.schedulers_online()
   link: false,              # link the supervisor to the caller (default: true)
-  report_to: []             # pids/callbacks to report worker events to
+  report_to: []             # pids/{name, pid}/names receiving {:super_worker_event, event, metadata}
 ]
 ```
 
@@ -157,7 +157,10 @@ Group API summary:
 | `count_workers_in_group/2`                        | Number of workers        |
 | `get_pid_group_worker/3`                          | Get a worker's pid       |
 | `restart_group_worker/3`, `restart_group/2`       | Manual restarts          |
-| `remove_group_worker/3`, `remove_group/2`         | Removal                  |
+| `remove_group_worker/3`, `remove_group/2`         | Removal (trailing `shutdown: :graceful, grace: ms` opts supported) |
+| `add_group_workers/3`                             | Bulk add with per-worker outcomes |
+| `resize_group/5`                                  | Resize to a target count (template scale-up, largest-id-first scale-down) |
+| `replace_group_worker/5`                          | Hot-swap a worker's spec under the same id |
 
 ## Chains
 
@@ -229,8 +232,44 @@ Chain workers stay alive while idle; they are not restarted for inactivity.
 
 `Sup.remove_chain_worker/3` returns `:ok` or `{:error, :worker_not_found}`.
 Removing a node shifts later nodes down so the chain stays contiguous.
+All removal APIs accept trailing `shutdown: :graceful` and `grace: ms`
+options (see [Graceful shutdown](#graceful-shutdown)).
 
 A message sent to a worker that is being restarted is dropped and logged.
+
+### Scaling nodes and auto-scaling
+
+`Sup.scale_chain_worker/4` resizes a node to a target replica count in
+place (next replica indexes up, highest indexes down, order released
+only at zero) and returns `{:ok, resulting_count}`.
+
+A chain can also declare bounded auto-scale policies:
+
+```elixir
+{:ok, _} =
+  Sup.add_chain(:sup1,
+    id: :chain1,
+    auto_scale: [%{node: :n1, min: 1, max: 4, queue_threshold: 10, cooldown_ms: 5_000}]
+  )
+```
+
+Workers report backlog/drain signals to their partition; the node scales
+up to `max` at/above the threshold and down to `min` when drained, never
+outside the bounds or faster than the cooldown. Manual resize resets
+the cooldown. Scale failures are logged/reported and never break
+forwarding.
+
+### Replacing a worker's spec
+
+`Sup.replace_group_worker/5` and `Sup.replace_chain_worker/5` validate a
+new fun/MFA spec, terminate the old process (graceful trailing options
+honoured), and respawn under the same id (and chain order).
+
+### Bulk add
+
+`Sup.add_group_workers/3` and `Sup.add_chain_workers/3` add many
+`{spec, opts}` workers in one call and return per-worker outcomes:
+`{:ok, [{id, {:ok, id} | {:error, reason}}]}`.
 
 ## Standalone workers
 
@@ -322,6 +361,42 @@ are never restarted:
   - `:permanent`: always restarted.
   - `:transient`: restarted on abnormal exit only.
   - `:temporary`: never restarted.
+
+### Restart intensity
+
+Every worker (standalone, group and chain) accepts `:max_restarts`
+(default 10), `:max_seconds` (default 10) and `:auto_restart_time`
+(default `nil`). When a worker crashes more than `:max_restarts` times
+within `:max_seconds`, the partition stops restarting that worker
+(budgets are per worker, keyed by `{parent, worker_id}`; under
+`:one_for_all` an exhausted worker stays stopped while siblings
+restart). With `:auto_restart_time` (ms), restarts resume after the
+cooldown unless the worker was removed meanwhile. Raise
+`:max_restarts` for workers that are expected to crash-loop often.
+
+### Graceful shutdown
+
+Removal APIs (`remove_group_worker`, `remove_chain_worker`,
+`remove_group`, `remove_chain`, `remove_standalone_worker`) and
+`Sup.stop(sup, :normal)` support graceful termination via trailing
+`shutdown: :graceful` and `grace: ms` options (default mode stays
+`:kill`). GenServer workers are stopped with `GenServer.stop/3` so
+`terminate/2` runs. Fun/MFA workers receive a cooperative
+`{:super_worker_shutdown, ref}` message (exit in response to stop);
+bounded `:shutdown` exit and `:kill` escalation guarantee termination
+within the grace budget. Workers that trap exits and ignore shutdown
+are force-killed after the grace period without hanging the caller.
+State/routing rows are cleaned exactly as for abrupt removal.
+
+### Lifecycle events
+
+Partitions emit `:telemetry` events `[:super_worker, :supervisor, event]`
+(`:worker_crashed`, `:worker_restarted`, `:restart_intensity_exhausted`,
+`:worker_added`, `:worker_removed`, `:worker_replaced`, `:group_resized`,
+`:chain_scaled`, `:group_removed`, `:chain_removed`) and send
+`{:super_worker_event, event, metadata}` to every `report_to` target
+(pid, `{registered_name, pid}`, or registered name; dead targets are
+skipped). Metadata carries `:supervisor`, `:parent` and `:worker_id`.
 
 ## Introspection
 

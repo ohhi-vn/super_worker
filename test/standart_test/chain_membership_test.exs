@@ -95,7 +95,7 @@ defmodule SuperWorker.Supervisor.ChainMembershipTest do
 
     assert {:ok, _} = Chain.kill_worker(chain, 1)
     assert {:ok, [{1, ^old_pid}]} = Db.get_chain_order(chain.table, chain.id, 1)
-    assert {:error, :not_found} = Chain.kill_worker(chain, 1)
+    assert {:error, :worker_not_found} = Chain.kill_worker(chain, 1)
 
     assert {:ok, _} = Chain.restart_worker(chain, 1)
     assert {:ok, [{1, new_pid}]} = Db.get_chain_order(chain.table, chain.id, 1)

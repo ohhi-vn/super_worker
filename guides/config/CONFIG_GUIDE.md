@@ -259,7 +259,7 @@ Application.get_env(:super_worker, :my_supervisor)
 #### Invalid configuration format
 
 ```
-{:error, :invalid_config_format}
+{:error, {:invalid_options, :invalid_config_format}}
 ```
 
 **Solution:** Configuration must be a keyword list. Check syntax in config file.
@@ -267,7 +267,7 @@ Application.get_env(:super_worker, :my_supervisor)
 #### Missing required field
 
 ```
-{:error, {:missing_id, ...}}
+{:error, {:invalid_options, _}}
 ```
 
 **Solution:** All groups, chains, and workers must have an `:id` field.

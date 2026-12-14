@@ -266,13 +266,17 @@ defmodule SuperWorker.ConfigLoader.BootstrapTest do
         children: []
       }
 
-      assert {:error, :missing_supervisor_id} = Bootstrap.start_supervisor(config)
+      assert {:error, {:invalid_options, {:missing, :id}}} = Bootstrap.start_supervisor(config)
     end
 
     test "returns error for invalid configuration format" do
-      assert {:error, :invalid_config_format} = Bootstrap.start_supervisor("invalid")
-      assert {:error, :invalid_config_format} = Bootstrap.start_supervisor([])
-      assert {:error, :invalid_config_format} = Bootstrap.start_supervisor(%{invalid: :config})
+      assert {:error, {:invalid_options, :invalid_config_format}} =
+               Bootstrap.start_supervisor("invalid")
+
+      assert {:error, {:invalid_options, :invalid_config_format}} = Bootstrap.start_supervisor([])
+
+      assert {:error, {:invalid_options, :invalid_config_format}} =
+               Bootstrap.start_supervisor(%{invalid: :config})
     end
 
     test "returns error when supervisor with same ID already exists", %{sup_id: sup_id} do
@@ -483,7 +487,7 @@ defmodule SuperWorker.ConfigLoader.BootstrapTest do
         children: [%{type: :swarm, id: :weird}]
       }
 
-      assert {:error, {:children_start_errors, [error: :invalid_child]}} =
+      assert {:error, {:children_start_errors, [error: {:invalid_options, {:invalid_child, _}}]}} =
                Bootstrap.start_supervisor(config)
     end
 

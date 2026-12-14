@@ -5,7 +5,46 @@ functions and run them — in long-lived supervised processes, in a partitioned
 job pool, or as in-process pipelines — without designing a supervision tree
 upfront.
 
-*Note: the library is still unstable, please don't use it in production.*
+## Breaking changes in 1.0.0
+
+Upgrading from 0.x: please review the following breaking changes
+(full details in the [CHANGELOG](CHANGELOG.md)):
+
+- **Restart intensity is now enforced for group and chain workers.**
+  Group and chain workers honour per-worker `:max_restarts` (default 10)
+  within `:max_seconds` (default 10) and `:auto_restart_time`, exactly like
+  standalone workers. A crash-looping group/chain worker that previously
+  restarted forever now stays stopped at its ceiling (with an auto-restart
+  timer when `:auto_restart_time` is set). Raise `:max_restarts` to restore
+  unbounded behaviour for a specific worker.
+- **`SuperWorker.Supervisor.stop/3` with `:normal` is now graceful.**
+  `:normal` (and `:shutdown`) shutdown actually terminates workers
+  gracefully — GenServer `terminate/2` runs, fun/MFA workers get a bounded
+  cooperative `{:super_worker_shutdown, ref}` → `:shutdown` → `:kill`
+  escalation — instead of warning and falling back to brutal `:kill`.
+  Callers passing `:normal` will now wait for graceful termination
+  (bounded per worker).
+- **Public error shapes are standardized.** Expected-failure reasons now
+  use consistent shapes across Supervisor, Pool, FunctionChain adapters,
+  and ConfigLoader:
+  - Pool (and `Pool.FunctionChain`) option validation:
+    `{:error, {:invalid, _}}` / `{:error, {:missing, _}}` →
+    `{:error, {:invalid_options, _}}`.
+  - Chain option validation reasons are wrapped as
+    `{:invalid_options, {:invalid_*, _}}` (previously bare
+    `:invalid_restart_strategy` / `:invalid_send_type` /
+    `:invalid_callback` / `:invalid_queue_length`).
+  - Missing-resource atoms: `:not_found` → `:worker_not_found`, duplicate
+    adds `:already_exists` → `:worker_already_exists` /
+    `:group_already_exists` / `:chain_already_exists`, and
+    `{:error, :not_found}` / `:cannot_send` against a missing group/chain →
+    `:group_not_found` / `:chain_not_found`.
+  - Introspection on a missing supervisor: `:not_running` →
+    `:supervisor_not_found` (`stop/3` still returns `:not_running`);
+    API-call timeouts `:api_timeout` → `:timeout`.
+  - ConfigLoader failures are returned as
+    `{:error, {:invalid_options, detail}}` with the original reason
+    preserved as the detail.
 
 ## Which primitive do I need?
 
@@ -47,7 +86,10 @@ Full API reference ships with the docs (`mix docs`) and in the Hex package.
 ## Features
 
 - **Supervisor** — groups (broadcast + direct messaging), ordered chains with
-  backpressure, and standalone workers, each with its own restart strategy.
+  backpressure and bounded auto-scaling, and standalone workers, each with
+  its own restart strategy, per-worker restart-intensity bounds, graceful
+  shutdown, bulk/resize/replace APIs, and telemetry/`report_to` lifecycle
+  events.
 - **Pool** — partitioned workers and bounded queues, retries with backoff,
   crash isolation with poison-pill safety, and pluggable middleware
   (telemetry, circuit breaker).
@@ -59,6 +101,4 @@ Full API reference ships with the docs (`mix docs`) and in the Hex package.
 
 ## Planned features
 
-- Multiprocess per chain node.
-- Auto scale for chain.
 - Distributed in cluster.

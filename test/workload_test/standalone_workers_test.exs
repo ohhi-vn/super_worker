@@ -11,7 +11,7 @@ defmodule SuperWorker.Supervisor.StandaloneWorkloadTest do
 
   alias SuperWorker.Supervisor, as: Sup
 
-  @moduletag :capture_log
+  @moduletag capture_log: true, workload: true
   @default_timeout 30_000
 
   # ---------------------------------------------------------------------------
@@ -117,13 +117,31 @@ defmodule SuperWorker.Supervisor.StandaloneWorkloadTest do
         )
     end
 
+    pids_before =
+      Map.new(1..num_workers, fn i ->
+        {:ok, pid} = Sup.get_pid_standalone_worker(sup_id, {ref, i})
+        {i, pid}
+      end)
+
     # Crash all workers
     for i <- 1..num_workers do
       Sup.send_to_standalone_worker(sup_id, {ref, i}, :crash)
     end
 
-    # Wait for restarts
-    Process.sleep(500)
+    # Wait for restarts (a changed pid proves the replacement is live;
+    # the pre-crash pid row lingers until the DOWN is handled)
+    WaitUntil.wait_until(
+      fn ->
+        Enum.all?(1..num_workers, fn i ->
+          case Sup.get_pid_standalone_worker(sup_id, {ref, i}) do
+            {:ok, pid} -> pid != pids_before[i]
+            _ -> false
+          end
+        end)
+      end,
+      timeout: 30_000,
+      message: "all permanent workers restarted"
+    )
 
     # Every permanent worker must have restarted
     alive_count =
@@ -151,15 +169,29 @@ defmodule SuperWorker.Supervisor.StandaloneWorkloadTest do
       )
 
     # Crash (abnormal) → should restart
+    {:ok, pid_before} = Sup.get_pid_standalone_worker(sup_id, {ref, :transient})
     Sup.send_to_standalone_worker(sup_id, {ref, :transient}, :crash)
-    Process.sleep(300)
+
+    WaitUntil.wait_until(
+      fn ->
+        case Sup.get_pid_standalone_worker(sup_id, {ref, :transient}) do
+          {:ok, pid} -> pid != pid_before
+          _ -> false
+        end
+      end,
+      message: "transient worker restarted after abnormal exit"
+    )
 
     Sup.send_to_standalone_worker(sup_id, {ref, :transient}, {:ping, self()})
     assert_receive {:pong, _}, 1_000
 
     # Normal exit → should NOT restart
     Sup.send_to_standalone_worker(sup_id, {ref, :transient}, :stop_normal)
-    Process.sleep(300)
+
+    WaitUntil.wait_until(
+      fn -> match?({:error, _}, Sup.get_pid_standalone_worker(sup_id, {ref, :transient})) end,
+      message: "transient worker gone after :normal exit"
+    )
 
     assert {:error, _} = Sup.get_pid_standalone_worker(sup_id, {ref, :transient})
   end
@@ -226,7 +258,28 @@ defmodule SuperWorker.Supervisor.StandaloneWorkloadTest do
 
     for _ <- 1..3, do: assert_receive({:crashed, _}, 10_000)
 
-    Process.sleep(500)
+    WaitUntil.wait_until(
+      fn ->
+        permanents_restarted =
+          Enum.all?(1..num_workers, fn i ->
+            strategy_for.(i) != :permanent or
+              case Sup.get_pid_standalone_worker(sup_id, {ref, i}) do
+                {:ok, pid} -> Process.alive?(pid)
+                _ -> false
+              end
+          end)
+
+        temporaries_gone =
+          Enum.all?(1..num_workers, fn i ->
+            strategy_for.(i) != :temporary or
+              match?({:error, _}, Sup.get_pid_standalone_worker(sup_id, {ref, i}))
+          end)
+
+        permanents_restarted and temporaries_gone
+      end,
+      timeout: 30_000,
+      message: "permanent workers restarted and temporary workers gone after crash"
+    )
 
     permanent_alive =
       Enum.count(1..num_workers, fn i ->
@@ -267,7 +320,11 @@ defmodule SuperWorker.Supervisor.StandaloneWorkloadTest do
       Sup.add_standalone_worker(sup_id, MyGenServer, id: id, restart_strategy: :permanent)
 
     {:ok, _} = Sup.remove_standalone_worker(sup_id, id)
-    Process.sleep(100)
+
+    WaitUntil.wait_until(
+      fn -> match?({:error, _}, Sup.get_pid_standalone_worker(sup_id, id)) end,
+      message: "removed worker no longer resolves"
+    )
 
     assert {:error, _} = Sup.get_pid_standalone_worker(sup_id, id)
   end
@@ -338,13 +395,30 @@ defmodule SuperWorker.Supervisor.StandaloneWorkloadTest do
 
     assert before_count == num_workers
 
+    pids_before =
+      Map.new(1..num_workers, fn i ->
+        {:ok, pid} = Sup.get_pid_standalone_worker(sup_id, {ref, i})
+        {i, pid}
+      end)
+
     # Crash all workers
     for i <- 1..num_workers do
       Sup.send_to_standalone_worker(sup_id, {ref, i}, :crash)
     end
 
     # Wait for restarts
-    Process.sleep(500)
+    WaitUntil.wait_until(
+      fn ->
+        Enum.all?(1..num_workers, fn i ->
+          case Sup.get_pid_standalone_worker(sup_id, {ref, i}) do
+            {:ok, pid} -> pid != pids_before[i]
+            _ -> false
+          end
+        end)
+      end,
+      timeout: 30_000,
+      message: "all workers restarted"
+    )
 
     # Verify all workers recovered and respond
     after_count =
@@ -378,16 +452,44 @@ defmodule SuperWorker.Supervisor.StandaloneWorkloadTest do
         )
     end
 
-    Process.sleep(100)
+    WaitUntil.wait_until(
+      fn ->
+        Enum.all?(1..num_workers, fn i ->
+          case Sup.get_pid_standalone_worker(sup_id, {ref, i}) do
+            {:ok, pid} -> Process.alive?(pid)
+            _ -> false
+          end
+        end)
+      end,
+      timeout: 30_000,
+      message: "all workers registered before churn"
+    )
+
     parent = self()
 
     spawn(fn ->
       for _ <- 1..3 do
+        pids_before =
+          Map.new(1..num_workers, fn i ->
+            {:ok, pid} = Sup.get_pid_standalone_worker(sup_id, {ref, i})
+            {i, pid}
+          end)
+
         for i <- 1..num_workers do
           Sup.send_to_standalone_worker(sup_id, {ref, i}, :crash)
         end
 
-        Process.sleep(300)
+        wait_until(
+          fn ->
+            Enum.all?(1..num_workers, fn i ->
+              case Sup.get_pid_standalone_worker(sup_id, {ref, i}) do
+                {:ok, pid} -> pid != pids_before[i]
+                _ -> false
+              end
+            end)
+          end,
+          1_500
+        )
       end
 
       send(parent, :churn_done)
@@ -395,7 +497,18 @@ defmodule SuperWorker.Supervisor.StandaloneWorkloadTest do
 
     assert_receive :churn_done, 15_000
 
-    Process.sleep(500)
+    WaitUntil.wait_until(
+      fn ->
+        Enum.all?(1..num_workers, fn i ->
+          case Sup.get_pid_standalone_worker(sup_id, {ref, i}) do
+            {:ok, pid} -> Process.alive?(pid)
+            _ -> false
+          end
+        end)
+      end,
+      timeout: 30_000,
+      message: "all workers alive after churn"
+    )
 
     alive_count =
       Enum.count(1..num_workers, fn i ->
@@ -425,7 +538,19 @@ defmodule SuperWorker.Supervisor.StandaloneWorkloadTest do
         )
     end
 
-    Process.sleep(100)
+    WaitUntil.wait_until(
+      fn ->
+        Enum.all?(1..num_workers, fn i ->
+          case Sup.get_pid_standalone_worker(sup_id, {ref, i}) do
+            {:ok, pid} -> Process.alive?(pid)
+            _ -> false
+          end
+        end)
+      end,
+      timeout: 30_000,
+      message: "all workers registered before parallel senders"
+    )
+
     parent = self()
 
     for i <- 1..num_workers do

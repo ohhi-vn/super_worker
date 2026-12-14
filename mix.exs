@@ -1,7 +1,7 @@
 defmodule SuperWorker.MixProject do
   use Mix.Project
 
-  @version "0.11.0"
+  @version "1.0.0"
   @source_url "https://github.com/ohhi-vn/super_worker"
 
   def project do

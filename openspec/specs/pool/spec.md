@@ -5,9 +5,10 @@
 Defines the observable submission, backpressure, retry, crash-recovery, dead-letter, circuit-breaker, validation, and scale contracts for the partitioned process pool so jobs run with bounded latency and no silent loss.
 
 ## Requirements
+
 ### Requirement: Pool submissions return stable result shapes
 
-The system SHALL return `{:ok, result}` on success and `{:error, reason}` on failure for `run` and `await`, where `reason` is the job's own error or one of the documented pool reasons.
+The system SHALL return `{:ok, result}` on success and `{:error, reason}` on failure for `run` and `await`, where `reason` is the job's own preserved error or one of the standardized `error-contracts` pool reasons (`:pool_not_found`, `:pool_unavailable`, `:overloaded`, `:timeout`, `:circuit_open`, `{:retries_exhausted, reason}`, `{:worker_crashed, reason}`), and expected failures SHALL NOT raise or exit in the caller.
 
 #### Scenario: Successful job returns its result
 
@@ -145,17 +146,17 @@ The system SHALL reject submissions with `{:error, :circuit_open}` while the bre
 
 ### Requirement: Pool validates options at start
 
-The system SHALL reject invalid pool options at `start_link` with `{:error, {:invalid, {key, value}}}` or `{:error, {:missing, :name}}` shapes and SHALL start no pool, including invalid circuit-breaker thresholds and timeouts.
+The system SHALL reject invalid pool options at `start_link` with `{:error, {:invalid_options, detail}}` (the standardized `error-contracts` shape, where `detail` identifies the offending key/value or a missing key) and SHALL start no pool, including invalid circuit-breaker thresholds and timeouts. The legacy `{:invalid, _}` and `{:missing, _}` top-level shapes SHALL NOT be emitted.
 
 #### Scenario: Missing name is rejected
 
 - **WHEN** a caller starts a pool without a `:name`
-- **THEN** the system returns `{:error, {:missing, :name}}` and starts nothing
+- **THEN** the system returns `{:error, {:invalid_options, _}}` identifying the missing `:name` and starts nothing
 
 #### Scenario: Invalid breaker options are rejected
 
 - **WHEN** a caller passes a non-positive `failure_threshold` or non-positive `reset_timeout`
-- **THEN** the system returns `{:error, {:invalid, _}}` and starts nothing
+- **THEN** the system returns `{:error, {:invalid_options, _}}` and starts nothing
 
 #### Scenario: Valid options start the pool
 

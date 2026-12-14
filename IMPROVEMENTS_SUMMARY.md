@@ -1,5 +1,11 @@
 # SuperWorker Performance & Error Handling Improvements
 
+> **Historical record (annotated 2026-12-14):** benchmark numbers and run
+> instructions below refer to the legacy `benchmarks/bench_quick.exs` /
+> `bench_main.exs` scripts (single-run and sleep-dominated rows) and must
+> not be used as performance gates. Current reproducible suite and
+> baselines: `benchmarks/perf_suite.exs`, `benchmarks/BASELINE.md`.
+
 ## Overview
 This document summarizes the improvements made to the SuperWorker library to enhance performance and error handling.
 

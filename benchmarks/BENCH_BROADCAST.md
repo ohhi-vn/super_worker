@@ -1,5 +1,11 @@
 # Broadcast Performance Benchmark Script
 
+> **Historical record (annotated 2026-12-14):** kept for the broadcast
+> optimization history only. The before/after procedure below is a
+> single-run `:timer.tc` comparison and must not be used as a performance
+> gate. Current reproducible suite and baselines live in
+> `benchmarks/perf_suite.exs` and `benchmarks/BASELINE.md`.
+
 ## Overview
 
 This script benchmarks the `Group.broadcast/2` function **before** and **after** the optimization.

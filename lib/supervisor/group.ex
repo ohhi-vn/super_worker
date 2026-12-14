@@ -1,6 +1,24 @@
 defmodule SuperWorker.Supervisor.Group do
   @moduledoc """
   Documentation for `SuperWorker.Supervisor.Group`.
+
+  Graceful removal: `remove_worker/3` (and the `SuperWorker.Supervisor`
+  facades) accept `shutdown: :graceful` plus `grace: ms` (default 1000).
+  GenServer workers are stopped via `GenServer.stop/3` so `terminate/2`
+  runs; fun/MFA workers receive a cooperative
+  `{:super_worker_shutdown, ref}` message, followed by a `:shutdown`
+  exit and finally `:kill` if still alive. Each phase is bounded by the
+  grace budget, state rows are cleaned exactly as for abrupt removal,
+  and the default remains the historical `:kill`/`:removed` behaviour.
+
+  Scaling and replacement (via `SuperWorker.Supervisor`): bulk add
+  (`add_group_workers/4`) reports per-worker outcomes; `resize_group/6`
+  adds template workers (generated ids) or removes the largest ids
+  first to reach a target count, preserving workers that stay;
+  `replace_group_worker/6` validates a new spec, terminates the old
+  process (graceful options honoured) and respawns under the same id.
+  Bulk/resize/replace outcomes are emitted as lifecycle events
+  (`:worker_added`, `:group_resized`, `:worker_replaced`).
   """
 
   # Parameters for group.
@@ -31,7 +49,7 @@ defmodule SuperWorker.Supervisor.Group do
   @type worker_ref_result :: {:ok, :killed} | {:error, atom() | {atom(), any()}}
 
   alias __MODULE__
-  alias SuperWorker.Supervisor.{Constants, Db, Validator, Worker}
+  alias SuperWorker.Supervisor.{Constants, Db, Termination, Validator, Worker}
   alias SuperWorker.Supervisor.ErrorHandler
   alias SuperWorker.Supervisor.Utils
 
@@ -153,17 +171,18 @@ defmodule SuperWorker.Supervisor.Group do
     case kill_worker(group, worker.id, :restart) do
       {:ok, _} ->
         # Worker was alive and killed, now spawn a new one
-        spawn_worker(group, worker)
+        spawn_and_store_worker_info(group, worker)
 
       {:error, :worker_not_found} ->
-        # Stale or missing ref row: clean both row kinds, then respawn.
+        # Stale or missing ref row: clean the ref row, then respawn. The info
+        # row is kept (and rewritten on success) so later crashes can still
+        # be attributed to this worker.
         SuperWorker.Log.debug(fn ->
           "SuperWorker, Group, worker #{inspect(worker.id)} dead or missing, cleaning stale rows and spawning new one"
         end)
 
         Db.delete_worker_by_id(group.table, worker.id, {:group, group.id})
-        Db.delete_worker_info(group.table, worker.id, {:group, group.id})
-        spawn_worker(group, worker)
+        spawn_and_store_worker_info(group, worker)
     end
   end
 
@@ -179,15 +198,70 @@ defmodule SuperWorker.Supervisor.Group do
         restart_worker(group, worker)
 
       {:error, _} ->
-        Logger.error(
-          "SuperWorker, Group, cannot get worker #{inspect(worker_id)} for restart"
-        )
+        Logger.error("SuperWorker, Group, cannot get worker #{inspect(worker_id)} for restart")
 
         ErrorHandler.not_found(:worker)
     end
   end
 
-  def remove_worker(group = %Group{}, worker_id) do
+  defp spawn_and_store_worker_info(group, worker) do
+    case spawn_worker(group, worker) do
+      {:ok, _} = ok ->
+        Db.put_worker_info(group.table, worker)
+        ok
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  @doc """
+  Removes a worker from the group.
+
+  Options: `:shutdown` - `:kill` (default, historical `:removed` exit) or
+  `:graceful` (GenServer `terminate/2` runs; bounded by `:grace` ms,
+  default #{1000}, then force-killed).
+  """
+  @spec remove_worker(t(), any(), keyword()) :: {:ok, :worker_removed} | {:error, term()}
+  def remove_worker(group, worker_id, opts \\ [])
+
+  def remove_worker(group = %Group{}, worker_id, opts) do
+    case Termination.normalize_opts(opts) do
+      {:ok, {:graceful, grace}} -> remove_worker_graceful(group, worker_id, grace)
+      {:ok, {:kill, _grace}} -> remove_worker_kill(group, worker_id)
+      {:error, _} = error -> error
+    end
+  end
+
+  defp remove_worker_graceful(group = %Group{}, worker_id, grace) do
+    worker_id = normalize_worker_id(worker_id)
+    parent = {:group, group.id}
+
+    case Db.get_worker_info(group.table, worker_id, parent) do
+      {:ok, worker} ->
+        # Delete rows BEFORE terminating: the worker's monitor owner may be
+        # a different partition, and its DOWN must observe cleaned rows
+        # (a no-op) instead of racing this removal and respawning the worker.
+        pid =
+          case Db.get_worker_by_id(group.table, worker_id, parent) do
+            {:ok, {ref, pid}} ->
+              Db.delete_worker(group.table, ref)
+              pid
+
+            {:error, _} ->
+              nil
+          end
+
+        Db.delete_worker_info(group.table, worker_id, parent)
+        if is_pid(pid), do: Termination.terminate_worker(pid, worker, :graceful, grace)
+        {:ok, :worker_removed}
+
+      {:error, _} ->
+        ErrorHandler.not_found(:worker)
+    end
+  end
+
+  defp remove_worker_kill(group = %Group{}, worker_id) do
     worker_id = normalize_worker_id(worker_id)
     parent = {:group, group.id}
 
@@ -211,6 +285,47 @@ defmodule SuperWorker.Supervisor.Group do
     else
       {:error, _} ->
         ErrorHandler.not_found(:worker)
+    end
+  end
+
+  @doc """
+  Replaces a running group worker's spec under the same id. The caller
+  (facade/looper) validates the new spec via `Worker.from_config/1`
+  before this is called, so a bad spec never touches the live worker.
+  Options accept `shutdown: :kill | :graceful` and `grace: ms` for
+  terminating the old process.
+  """
+  @spec replace_worker(t(), any(), Worker.t(), keyword()) :: {:ok, any()} | {:error, term()}
+  def replace_worker(group = %Group{}, worker_id, new_worker = %Worker{}, opts \\ []) do
+    with {:ok, {mode, grace}} <- Termination.normalize_opts(opts) do
+      worker_id = normalize_worker_id(worker_id)
+      parent = {:group, group.id}
+
+      case Db.get_worker_info(group.table, worker_id, parent) do
+        {:ok, old} ->
+          pid =
+            case Db.get_worker_by_id(group.table, worker_id, parent) do
+              {:ok, {ref, pid}} ->
+                Db.delete_worker(group.table, ref)
+                pid
+
+              {:error, _} ->
+                nil
+            end
+
+          Db.delete_worker_info(group.table, worker_id, parent)
+          if is_pid(pid), do: Termination.terminate_worker(pid, old, mode, grace)
+
+          replacement = %{new_worker | id: worker_id, parent: group.id}
+
+          case add_worker(group, replacement) do
+            {:ok, _group} -> {:ok, worker_id}
+            {:error, _} = error -> error
+          end
+
+        {:error, _} ->
+          ErrorHandler.not_found(:worker)
+      end
     end
   end
 
@@ -355,9 +470,7 @@ defmodule SuperWorker.Supervisor.Group do
           send(pid, message)
           :ok
         else
-          Logger.error(
-            "SuperWorker, Group, send to dead worker #{inspect(worker_id)} failed"
-          )
+          Logger.error("SuperWorker, Group, send to dead worker #{inspect(worker_id)} failed")
 
           ErrorHandler.not_found(:worker)
         end
@@ -376,14 +489,12 @@ defmodule SuperWorker.Supervisor.Group do
   defp register_worker_name(nil), do: :ok
 
   defp register_worker_name(name) do
-    try do
-      Process.register(self(), name)
+    Process.register(self(), name)
+    :ok
+  rescue
+    ArgumentError ->
+      Logger.warning("SuperWorker, Group, worker name already registered: #{inspect(name)}")
       :ok
-    rescue
-      ArgumentError ->
-        Logger.warning("SuperWorker, Group, worker name already registered: #{inspect(name)}")
-        :ok
-    end
   end
 
   defp do_spawn_worker(group, worker = %Worker{}) do
@@ -444,11 +555,15 @@ defmodule SuperWorker.Supervisor.Group do
   end
 
   defp validate_restart_strategy(options) do
-    if options.restart_strategy in Constants.Strategies.group_restart_strategies() do
+    # A missing strategy means "use the %Group{} default" (:one_for_all);
+    # validation runs on the normalized map before to_struct/1 applies it.
+    strategy = Map.get(options, :restart_strategy, :one_for_all)
+    options = Map.put(options, :restart_strategy, strategy)
+
+    if strategy in Constants.Strategies.group_restart_strategies() do
       {:ok, options}
     else
-      {:error,
-       {:invalid_options, {:invalid_restart_strategy, options.restart_strategy}}}
+      {:error, {:invalid_options, {:invalid_restart_strategy, strategy}}}
     end
   end
 

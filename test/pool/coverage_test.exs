@@ -504,17 +504,17 @@ defmodule SuperWorker.Pool.CoverageTest do
 
   describe "Pool validation edge cases" do
     test "rejects a non-atom name" do
-      assert {:error, {:invalid, {:name, "not an atom"}}} =
+      assert {:error, {:invalid_options, {:name, "not an atom"}}} =
                Pool.start_link(name: "not an atom", task: fn job -> job end)
     end
 
     test "rejects a worker module that is not loaded" do
-      assert {:error, {:invalid, {:task, UndefinedWorkerModule}}} =
+      assert {:error, {:invalid_options, {:task, UndefinedWorkerModule}}} =
                Pool.start_link(name: :bad_worker, worker: UndefinedWorkerModule)
     end
 
     test "rejects middleware entries that are not middleware modules" do
-      assert {:error, {:invalid, {:middleware, ["not a module"]}}} =
+      assert {:error, {:invalid_options, {:middleware, ["not a module"]}}} =
                Pool.start_link(
                  name: :bad_mw2,
                  task: fn job -> job end,

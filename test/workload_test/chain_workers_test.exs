@@ -12,7 +12,7 @@ defmodule SuperWorker.Supervisor.ChainWorkloadTest do
 
   alias SuperWorker.Supervisor, as: Sup
 
-  @moduletag :capture_log
+  @moduletag capture_log: true, workload: true
   @default_timeout 30_000
 
   # ---------------------------------------------------------------------------
@@ -104,9 +104,15 @@ defmodule SuperWorker.Supervisor.ChainWorkloadTest do
       Sup.remove_chain_worker(sup_id, chain_id, i)
     end
 
-    # Removal kills workers asynchronously; allow registry cleanup to settle
-    # (sibling tests use the same sleep before asserting counts).
-    Process.sleep(200)
+    WaitUntil.wait_until(
+      fn ->
+        Enum.all?(1..num_workers, fn i ->
+          match?({:error, _}, Sup.get_pid_chain_worker(sup_id, chain_id, i))
+        end)
+      end,
+      timeout: 30_000,
+      message: "all removed chain workers deregistered"
+    )
 
     # All pids should be gone
     gone_count =
@@ -285,7 +291,11 @@ defmodule SuperWorker.Supervisor.ChainWorkloadTest do
 
     # Remove worker 2
     Sup.remove_chain_worker(sup_id, chain_id, 2)
-    Process.sleep(100)
+
+    WaitUntil.wait_until(
+      fn -> match?({:ok, 2}, Sup.count_workers_in_chain(sup_id, chain_id)) end,
+      message: "chain count dropped to 2 after removal"
+    )
 
     assert {:ok, 2} = Sup.count_workers_in_chain(sup_id, chain_id)
   end
@@ -316,7 +326,11 @@ defmodule SuperWorker.Supervisor.ChainWorkloadTest do
       Sup.remove_chain_worker(sup_id, chain_id, i)
     end
 
-    Process.sleep(100)
+    WaitUntil.wait_until(
+      fn -> match?({:ok, 0}, Sup.count_workers_in_chain(sup_id, chain_id)) end,
+      message: "chain count dropped to 0 after removing all workers"
+    )
+
     assert {:ok, 0} = Sup.count_workers_in_chain(sup_id, chain_id)
   end
 
@@ -355,9 +369,13 @@ defmodule SuperWorker.Supervisor.ChainWorkloadTest do
 
     {:ok, _} = Sup.add_chain_worker(sup_id, chain_id, {MyTest, :task, []}, id: 1)
 
-    # Should not raise
+    # Should not raise, and the worker stays registered afterwards.
     {:ok, _} = Sup.send_to_chain(sup_id, chain_id, 5)
-    Process.sleep(200)
+
+    WaitUntil.wait_until(
+      fn -> match?({:ok, 1}, Sup.count_workers_in_chain(sup_id, chain_id)) end,
+      message: "chain worker still registered after callback-less send"
+    )
   end
 
   # ---------------------------------------------------------------------------
@@ -437,9 +455,76 @@ defmodule SuperWorker.Supervisor.ChainWorkloadTest do
     assert length(results) == expected_results
   end
 
+  @tag timeout: @default_timeout
+  test "chain auto-scale under sustained backlog scales up then down, all messages complete in order",
+       %{sup_id: sup_id} do
+    chain_id = make_ref()
+    parent = self()
+
+    {:ok, _} =
+      Sup.add_chain(sup_id,
+        id: chain_id,
+        restart_strategy: :one_for_one,
+        send_type: :round_robin,
+        queue_length: 100,
+        finished_callback: {:fun, fn data -> send(parent, {:finished, data}) end},
+        auto_scale: [%{node: :n1, min: 1, max: 4, queue_threshold: 3, cooldown_ms: 200}]
+      )
+
+    slow = fn data ->
+      Process.sleep(80)
+      {:next, data}
+    end
+
+    identity = fn data -> {:next, data} end
+    {:ok, _} = Sup.add_chain_worker(sup_id, chain_id, slow, id: :n1)
+    {:ok, _} = Sup.add_chain_worker(sup_id, chain_id, identity, id: :n2)
+
+    replica_count = fn ->
+      {:ok, chains} = Sup.list_chains(sup_id)
+
+      case Enum.find(chains, &(&1.id == chain_id)) do
+        nil ->
+          0
+
+        %{worker_ids: ids} ->
+          Enum.count(ids, fn
+            :n1 -> true
+            {:multi_workers, :n1, _i} -> true
+            _ -> false
+          end)
+      end
+    end
+
+    for n <- 1..24, do: Sup.send_to_chain(sup_id, chain_id, n)
+
+    wait_until_workload(fn -> replica_count.() == 4 end, 300)
+
+    finished =
+      for _ <- 1..24 do
+        assert_receive {:finished, result}, 15_000
+        result
+      end
+
+    assert finished == Enum.to_list(1..24)
+
+    wait_until_workload(fn -> replica_count.() == 1 end, 400)
+  end
+
   # ---------------------------------------------------------------------------
   # Helpers
   # ---------------------------------------------------------------------------
+
+  defp wait_until_workload(_fun, 0), do: flunk("wait_until_workload timed out")
+
+  defp wait_until_workload(fun, tries) do
+    if fun.() do
+      :ok
+    else
+      Process.sleep(20)
+      wait_until_workload(fun, tries - 1)
+    end
+  end
 
   @doc false
   def mfa_callback(data, caller) do

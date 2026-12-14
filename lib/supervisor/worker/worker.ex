@@ -74,7 +74,7 @@ defmodule SuperWorker.Supervisor.Worker do
         validate_with_params(options, params)
 
       invalid_type ->
-        {:error, "invalid type: #{inspect(invalid_type)}"}
+        {:error, {:invalid_options, {:type, invalid_type}}}
     end
   end
 
@@ -135,7 +135,7 @@ defmodule SuperWorker.Supervisor.Worker do
     errors = Enum.reduce(options, [], &validate_option/2)
 
     if errors != [] do
-      {:error, Enum.reverse(errors)}
+      {:error, {:invalid_options, Enum.reverse(errors)}}
     else
       {:ok, options}
     end
@@ -153,9 +153,17 @@ defmodule SuperWorker.Supervisor.Worker do
        when is_atom(module) and is_atom(function) and is_list(args), do: errors
 
   defp validate_option({:fun, value}, errors), do: invalid_option(:fun, value, errors)
+
+  defp validate_option({:num_workers, value}, errors)
+       when is_integer(value) and value > 0,
+       do: errors
+
+  defp validate_option({:num_workers, value}, errors),
+    do: invalid_option(:num_workers, value, errors)
+
   defp validate_option(_option, errors), do: errors
 
-  defp invalid_option(key, value, errors), do: [{:error, {:invalid, {key, value}}} | errors]
+  defp invalid_option(key, value, errors), do: [{key, value} | errors]
 
   defp default_options(options) do
     options = Map.put_new(options, :id, Utils.random_id())

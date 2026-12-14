@@ -12,6 +12,7 @@ defmodule SuperWorker.Supervisor.ErrorHandlerTest do
       assert ErrorHandler.not_found(:group) == {:error, :group_not_found}
       assert ErrorHandler.not_found(:chain) == {:error, :chain_not_found}
       assert ErrorHandler.not_found(:supervisor) == {:error, :supervisor_not_found}
+      assert ErrorHandler.not_found(:pool) == {:error, :pool_not_found}
       assert ErrorHandler.not_found() == {:error, :not_found}
       assert ErrorHandler.not_found(:anything_else) == {:error, :not_found}
     end
@@ -23,6 +24,7 @@ defmodule SuperWorker.Supervisor.ErrorHandlerTest do
       assert ErrorHandler.already_exists(:group) == {:error, :group_already_exists}
       assert ErrorHandler.already_exists(:chain) == {:error, :chain_already_exists}
       assert ErrorHandler.already_exists(:supervisor) == {:error, :supervisor_already_exists}
+      assert ErrorHandler.already_exists(:pool) == {:error, :pool_already_exists}
       assert ErrorHandler.already_exists() == {:error, :already_exists}
     end
   end
@@ -40,6 +42,11 @@ defmodule SuperWorker.Supervisor.ErrorHandlerTest do
       assert ErrorHandler.api_timeout() == {:error, :api_timeout}
       assert ErrorHandler.already_running() == {:error, :already_running}
       assert ErrorHandler.not_running() == {:error, :not_running}
+    end
+
+    test "spawn_failed/1 preserves the cause and timeout/0 is standardized" do
+      assert ErrorHandler.spawn_failed(:noproc) == {:error, {:spawn_failed, :noproc}}
+      assert ErrorHandler.timeout() == {:error, :timeout}
     end
   end
 
@@ -95,6 +102,15 @@ defmodule SuperWorker.Supervisor.ErrorHandlerTest do
       end)
     end
 
+    test "formats standardized tuple reasons and new family atoms" do
+      assert Error.format_message(:supervisor_not_found) == "Supervisor not found"
+      assert Error.format_message(:pool_not_found) == "Pool not found"
+      assert Error.format_message(:group_already_exists) == "Group already exists"
+      assert Error.format_message(:chain_already_exists) == "Chain already exists"
+      assert Error.format_message({:invalid_options, {:size, 0}}) =~ "Invalid options"
+      assert Error.format_message({:spawn_failed, :noproc}) =~ "Failed to start"
+    end
+
     test "exception/1 accepts keyword options and arbitrary reasons" do
       error = Error.exception(reason: :timeout, message: "custom text")
       assert error.reason == :timeout
@@ -143,6 +159,15 @@ defmodule SuperWorker.Supervisor.ErrorHandlerTest do
 
         assert Exception.message(exception) == expected
       end)
+
+      assert Exception.message(ErrorHandler.exception(reason: {:spawn_failed, :noproc})) =~
+               "Failed to start"
+
+      assert Exception.message(ErrorHandler.exception(reason: :pool_not_found)) ==
+               "Pool not found"
+
+      assert Exception.message(ErrorHandler.exception(reason: :timeout)) ==
+               "Operation timed out"
 
       assert Exception.message(ErrorHandler.exception(reason: {:invalid_options, [:x]})) =~
                "Invalid options"

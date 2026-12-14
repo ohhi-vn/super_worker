@@ -46,8 +46,16 @@ defmodule SuperWorker.Error do
   @doc """
   Formats an error reason into a human-readable message.
   """
-  @spec format_message(atom() | String.t()) :: String.t()
+  @spec format_message(term()) :: String.t()
   def format_message(reason) when is_binary(reason), do: reason
+
+  def format_message({:invalid_options, detail}) do
+    "Invalid options provided: #{inspect(detail)}"
+  end
+
+  def format_message({:spawn_failed, cause}) do
+    "Failed to start process: #{inspect(cause)}"
+  end
 
   def format_message(:supervisor_not_running) do
     "Supervisor is not running"
@@ -71,6 +79,30 @@ defmodule SuperWorker.Error do
 
   def format_message(:chain_not_found) do
     "Chain not found"
+  end
+
+  def format_message(:supervisor_not_found) do
+    "Supervisor not found"
+  end
+
+  def format_message(:pool_not_found) do
+    "Pool not found"
+  end
+
+  def format_message(:group_already_exists) do
+    "Group already exists"
+  end
+
+  def format_message(:chain_already_exists) do
+    "Chain already exists"
+  end
+
+  def format_message(:supervisor_already_exists) do
+    "Supervisor already exists"
+  end
+
+  def format_message(:pool_already_exists) do
+    "Pool already exists"
   end
 
   def format_message(:invalid_options) do

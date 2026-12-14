@@ -168,20 +168,22 @@ defmodule SuperWorker.Pool.ApiTest do
   end
 
   test "invalid options are rejected" do
-    assert {:error, {:missing, :name}} = Pool.start_link(task: fn job -> job end)
-    assert {:error, {:invalid, {:task, nil}}} = Pool.start_link(name: :no_task)
+    assert {:error, {:invalid_options, {:missing, :name}}} =
+             Pool.start_link(task: fn job -> job end)
 
-    assert {:error, {:invalid, {:size, 0}}} =
+    assert {:error, {:invalid_options, {:task, nil}}} = Pool.start_link(name: :no_task)
+
+    assert {:error, {:invalid_options, {:size, 0}}} =
              Pool.start_link(name: :bad_size, task: fn job -> job end, size: 0)
 
-    assert {:error, {:invalid, {:task, "give either :task or :worker, not both"}}} =
+    assert {:error, {:invalid_options, {:task, "give either :task or :worker, not both"}}} =
              Pool.start_link(
                name: :both,
                task: fn job -> job end,
                worker: TestPool.CountWorker
              )
 
-    assert {:error, {:invalid, {:middleware, [NotAModule]}}} =
+    assert {:error, {:invalid_options, {:middleware, [NotAModule]}}} =
              Pool.start_link(
                name: :bad_mw,
                task: fn job -> job end,
@@ -192,7 +194,7 @@ defmodule SuperWorker.Pool.ApiTest do
   test "invalid circuit breaker options are rejected" do
     base = [task: fn job -> job end, size: 1, partitions: 1]
 
-    assert {:error, {:invalid, _}} =
+    assert {:error, {:invalid_options, _}} =
              Pool.start_link(
                Keyword.merge(base,
                  name: TestPool.unique_name(),
@@ -200,7 +202,7 @@ defmodule SuperWorker.Pool.ApiTest do
                )
              )
 
-    assert {:error, {:invalid, _}} =
+    assert {:error, {:invalid_options, _}} =
              Pool.start_link(
                Keyword.merge(base,
                  name: TestPool.unique_name(),
@@ -208,7 +210,7 @@ defmodule SuperWorker.Pool.ApiTest do
                )
              )
 
-    assert {:error, {:invalid, {:circuit_breaker, _}}} =
+    assert {:error, {:invalid_options, {:circuit_breaker, _}}} =
              Pool.start_link(
                Keyword.merge(base,
                  name: TestPool.unique_name(),

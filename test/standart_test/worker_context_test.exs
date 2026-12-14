@@ -77,8 +77,23 @@ defmodule SuperWorker.Supervisor.WorkerContextTest do
     Process.sleep(50)
 
     assert :ok = Sup.stop(sup_id, :normal)
-    Process.sleep(100)
+
+    # :normal is graceful now: an ignoring fun worker is escalated to a
+    # :shutdown exit after the cooperative window, so poll for shutdown
+    # instead of assuming the old instant-kill fallback timing.
+    wait_until(fn -> not Sup.running?(sup_id) end, 250)
 
     refute Sup.running?(sup_id)
+  end
+
+  defp wait_until(_fun, 0), do: flunk("wait_until timed out")
+
+  defp wait_until(fun, tries) do
+    if fun.() do
+      :ok
+    else
+      Process.sleep(20)
+      wait_until(fun, tries - 1)
+    end
   end
 end

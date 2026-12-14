@@ -26,20 +26,20 @@ defmodule SuperWorker.Supervisor.Db do
       "SuperWorker, Db, created table for supervisor #{inspect(sup_name)}"
     end)
 
+    init_worker_index(sup_name, table)
+
     table
   end
 
   def put_worker(table, ref, worker_id, parent, pid) do
-    # Remove every old ref-row that belongs to this logical worker.
-    stale =
-      Ets.match_object(table, {{:ref, :_}, worker_id, parent, :_})
-
-    Enum.each(stale, fn {{_, old_ref}, _, _, _} ->
-      Ets.delete(table, {:ref, old_ref})
-    end)
+    # Remove the old ref-row that belongs to this logical worker. The
+    # secondary index ({worker_id, parent} -> ref) makes this O(1); the
+    # scan is only a fallback for tables without an index or a stale one.
+    delete_stale_worker_row(table, ref, worker_id, parent)
 
     # Now insert the single authoritative row.
     Ets.insert(table, {{:ref, ref}, worker_id, parent, pid})
+    index_put(table, worker_id, parent, ref)
   end
 
   @doc """
@@ -49,6 +49,7 @@ defmodule SuperWorker.Supervisor.Db do
   """
   def put_new_worker(table, ref, worker_id, parent, pid) do
     Ets.insert(table, {{:ref, ref}, worker_id, parent, pid})
+    index_put(table, worker_id, parent, ref)
     :ok
   end
 
@@ -59,14 +60,27 @@ defmodule SuperWorker.Supervisor.Db do
   end
 
   def get_worker_by_id(table, worker_id, parent) do
+    # Fast path: the secondary index resolves {worker_id, parent} -> ref in
+    # O(1), then a single by-ref lookup. Anything anomalous (missing index
+    # entry, missing/mismatched row, dead pid) falls back to the scan below,
+    # which preserves the historical stale-row cleanup semantics.
+    case indexed_worker(table, worker_id, parent) do
+      {:ok, {ref, pid}} -> {:ok, {ref, pid}}
+      :fallback -> get_worker_by_id_scan(table, worker_id, parent)
+    end
+  end
+
+  defp get_worker_by_id_scan(table, worker_id, parent) do
     # Using match_object to find entries matching worker_id and parent
     case Ets.match_object(table, {{:ref, :_}, worker_id, parent, :_}) do
       # Happy path – exactly one entry.
       [{{_, ref}, _, _, pid}] ->
+        index_put(table, worker_id, parent, ref)
         {:ok, {ref, pid}}
 
       # No entry found.
       [] ->
+        index_delete(table, worker_id, parent)
         {:error, :not_found}
 
       # Multiple stale entries exist (left behind by an incomplete restart cycle).
@@ -89,9 +103,11 @@ defmodule SuperWorker.Supervisor.Db do
           # Exactly one alive pid — also drop any extra alive duplicates to be safe.
           [{{_, ref}, _, _, pid} | extras] ->
             cleanup_duplicate_workers(table, worker_id, extras)
+            index_put(table, worker_id, parent, ref)
             {:ok, {ref, pid}}
 
           [] ->
+            index_delete(table, worker_id, parent)
             {:error, :not_found}
         end
     end
@@ -108,7 +124,20 @@ defmodule SuperWorker.Supervisor.Db do
   end
 
   def delete_worker(table, ref) do
-    Ets.delete(table, {:ref, ref})
+    case Ets.lookup(table, {:ref, ref}) do
+      [{{:ref, ^ref}, worker_id, parent, _pid}] ->
+        Ets.delete(table, {:ref, ref})
+
+        case index_lookup(table, worker_id, parent) do
+          ^ref -> index_delete(table, worker_id, parent)
+          _other -> :ok
+        end
+
+      _other ->
+        Ets.delete(table, {:ref, ref})
+    end
+
+    true
   end
 
   def delete_worker_by_id(table, worker_id, parent) do
@@ -395,6 +424,112 @@ defmodule SuperWorker.Supervisor.Db do
   end
 
   ## private functions ##
+
+  # --- Secondary worker index -------------------------------------------------
+  # {worker_id, parent} -> ref, kept in a sibling ETS table named
+  # "<supervisor>_worker_index". The main table holds one pointer row so Db
+  # functions (which only receive the main tid) can find the index in O(1).
+  # Tables created without Db.init/1 have no pointer row and every helper
+  # degrades to the historical scan behaviour.
+
+  defp init_worker_index(sup_name, table) do
+    index_name = :"#{sup_name}_worker_index"
+
+    if :ets.whereis(index_name) == :undefined do
+      :ets.new(index_name, [
+        :named_table,
+        :public,
+        :set,
+        {:write_concurrency, true},
+        {:read_concurrency, true}
+      ])
+    else
+      :ets.delete_all_objects(index_name)
+    end
+
+    :ets.insert(table, {:super_worker_worker_index, index_name})
+    :ok
+  end
+
+  defp worker_index(table) do
+    case Ets.lookup(table, :super_worker_worker_index) do
+      [{:super_worker_worker_index, index_name}] ->
+        if :ets.whereis(index_name) == :undefined, do: nil, else: index_name
+
+      _other ->
+        nil
+    end
+  end
+
+  defp index_put(table, worker_id, parent, ref) do
+    case worker_index(table) do
+      nil -> :ok
+      index -> :ets.insert(index, {{worker_id, parent}, ref})
+    end
+  end
+
+  defp index_delete(table, worker_id, parent) do
+    case worker_index(table) do
+      nil -> :ok
+      index -> :ets.delete(index, {worker_id, parent})
+    end
+  end
+
+  defp index_lookup(table, worker_id, parent) do
+    case worker_index(table) do
+      nil ->
+        nil
+
+      index ->
+        case :ets.lookup(index, {worker_id, parent}) do
+          [{_key, ref}] -> ref
+          [] -> nil
+        end
+    end
+  end
+
+  defp indexed_worker(table, worker_id, parent) do
+    case index_lookup(table, worker_id, parent) do
+      nil ->
+        :fallback
+
+      ref ->
+        case Ets.lookup(table, {:ref, ref}) do
+          [{{:ref, ^ref}, ^worker_id, ^parent, pid}] ->
+            if Process.alive?(pid), do: {:ok, {ref, pid}}, else: :fallback
+
+          _other ->
+            :fallback
+        end
+    end
+  end
+
+  defp delete_stale_worker_row(table, ref, worker_id, parent) do
+    case index_lookup(table, worker_id, parent) do
+      nil ->
+        scan_delete_stale_worker_rows(table, worker_id, parent)
+
+      ^ref ->
+        :ok
+
+      old_ref ->
+        case Ets.lookup(table, {:ref, old_ref}) do
+          [{{:ref, ^old_ref}, ^worker_id, ^parent, _pid}] ->
+            Ets.delete(table, {:ref, old_ref})
+
+          _other ->
+            scan_delete_stale_worker_rows(table, worker_id, parent)
+        end
+    end
+  end
+
+  defp scan_delete_stale_worker_rows(table, worker_id, parent) do
+    stale = Ets.match_object(table, {{:ref, :_}, worker_id, parent, :_})
+
+    Enum.each(stale, fn {{_, old_ref}, _, _, _} ->
+      Ets.delete(table, {:ref, old_ref})
+    end)
+  end
 
   defp lookup(table, key) do
     case Ets.lookup(table, key) do

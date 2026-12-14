@@ -50,7 +50,7 @@ defmodule SuperWorker.Supervisor.WorkerTest do
     end
 
     test "rejects an unknown type" do
-      assert {:error, "invalid type: " <> _} =
+      assert {:error, {:invalid_options, {:type, :swarm}}} =
                Worker.from_config(type: :swarm, id: :w1, fun: {MyTest, :loop, [1]})
     end
 
@@ -111,7 +111,7 @@ defmodule SuperWorker.Supervisor.WorkerTest do
     end
 
     test "rejects invalid field values" do
-      assert {:error, [{:error, {:invalid, {:name, "not_an_atom"}}}]} =
+      assert {:error, {:invalid_options, [{:name, "not_an_atom"}]}} =
                Worker.from_config(
                  type: :group,
                  id: :w1,

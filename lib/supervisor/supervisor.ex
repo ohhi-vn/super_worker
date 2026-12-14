@@ -97,11 +97,48 @@ defmodule SuperWorker.Supervisor do
     (unknown type, invalid restart strategy, non-positive restart intensity);
   - `{:error, :supervisor_not_found}` - the supervisor id is not running.
 
+  ## Chain error contract
+
+  Chain APIs return only these error reasons:
+
+  - `{:error, :worker_not_found}` - the worker id is unknown in the chain
+    (get worker, kill, remove, restart, get pid);
+  - `{:error, :worker_already_exists}` - a worker with that id is already in
+    the chain;
+  - `{:error, :chain_not_found}` - the chain id is unknown (send, count,
+    remove chain/worker);
+  - `{:error, :chain_already_exists}` - a chain with that id already exists;
+  - `{:error, {:invalid_options, detail}}` - chain options are invalid
+    (invalid restart strategy, send type, finished callback, queue length).
+
+  Request/response waits that exceed their timeout return
+  `{:error, :timeout}`; operations on a supervisor that is not running
+  return `{:error, :supervisor_not_found}` (except `stop/3`, which returns
+  `{:error, :not_running}`).
+
   Restart intensity is configurable per worker through `:max_restarts`
   (default 10), `:max_seconds` (default 10), and `:auto_restart_time`
   (default `nil`). A `:permanent`/`:transient` worker that crashes past the
   ceiling within the window stops being restarted; when `:auto_restart_time`
   is set, a cooldown timer resumes restarts (unless the worker was removed).
+  The ceiling is enforced per worker for standalone, group and chain
+  workers (budgets are keyed by `{parent, worker_id}`).
+
+  Graceful shutdown: removal APIs accept trailing `shutdown: :graceful`
+  and `grace: ms` options (see `remove_group_worker/5`), and
+  `stop(sup, :normal)` terminates every owned worker gracefully.
+  GenServer workers run `terminate/2`; fun/MFA workers receive
+  `{:super_worker_shutdown, ref}` and may exit in response, otherwise
+  bounded `:shutdown` exit and `:kill` escalation guarantees termination.
+
+  Lifecycle events: partitions emit `:telemetry` events
+  `[:super_worker, :supervisor, event]` (`:worker_crashed`,
+  `:worker_restarted`, `:restart_intensity_exhausted`, `:worker_added`,
+  `:worker_removed`, `:worker_replaced`, `:group_resized`,
+  `:chain_scaled`, `:group_removed`, `:chain_removed`) and send
+  `{:super_worker_event, event, metadata}` to every `report_to` target
+  (pid, `{registered_name, pid}`, or registered name; dead targets are
+  skipped). Metadata carries `:supervisor`, `:parent`, `:worker_id`.
 
   ## Examples
   ```elixir
@@ -150,8 +187,8 @@ defmodule SuperWorker.Supervisor do
     :num_partitions,
     # link the supervisor to the caller
     link: true,
-    # list of pid or callback function, for reporting worker crashed or worker finished.
-    # reserve for the future, not implemented.
+    # list of pids / {registered_name, pid} targets receiving
+    # {:super_worker_event, event, metadata} lifecycle messages.
     report_to: [],
     # pid of the supervisor master process, used by partitions.
     # for internal use only.
@@ -165,7 +202,9 @@ defmodule SuperWorker.Supervisor do
     # storage data for supervisor, workers/groups/chains, for internal use only.
     table: nil,
     # per-worker restart timestamps kept by a partition, for internal use only.
-    restarts: %{}
+    restarts: %{},
+    # per-chain-node last auto-scale timestamps kept by a partition.
+    auto_scale_last: %{}
   ]
 
   @type t :: %__MODULE__{
@@ -179,7 +218,8 @@ defmodule SuperWorker.Supervisor do
           master: atom() | nil,
           master_monitor: reference() | nil,
           linked_pids: pid() | nil,
-          restarts: %{any() => [integer()]}
+          restarts: %{any() => [integer()]},
+          auto_scale_last: %{any() => integer()}
         }
 
   @default_time 3_000
@@ -195,6 +235,7 @@ defmodule SuperWorker.Supervisor do
     Group,
     Message,
     Partition,
+    Termination,
     Utils,
     Validator,
     Worker
@@ -302,11 +343,16 @@ defmodule SuperWorker.Supervisor do
 
   Shutdown types:
   - `:kill` (default) worker processes are killed with `Process.exit(pid, :kill)`.
-  - any other type (e.g. `:normal`) is not implemented yet; it currently falls
-    back to the same brutal kill, so workers cannot run cleanup code.
+  - `:normal` (also `:shutdown`) graceful shutdown: GenServer workers are
+    stopped with `GenServer.stop/3` so `terminate/2` runs; fun/MFA workers
+    receive a cooperative `{:super_worker_shutdown, ref}` message, then a
+    `:shutdown` exit, then `:kill` if still alive. Each phase is bounded
+    (1s grace per worker by default inside the partition), so an
+    unresponsive worker cannot hang the stop forever.
+  - any other type falls back to the `:kill` behaviour above.
 
-  Returns `{:ok, sup_id}` when the stop signal was delivered (the supervisor
-  shuts down asynchronously shortly after) or `{:error, :not_running}`.
+  Returns `:ok` when the stop signal was delivered (the supervisor shuts
+  down asynchronously shortly after) or `{:error, :not_running}`.
   """
   @spec stop(atom(), shutdown_type :: atom(), timeout :: non_neg_integer()) ::
           {:ok, atom()} | {:error, :not_running}
@@ -550,15 +596,33 @@ defmodule SuperWorker.Supervisor do
   Stops the live process (if any) and deletes both its worker-info and ref rows,
   including a worker that was stopped by restart intensity. Returns `{:ok, id}`,
   or `{:error, :worker_not_found}` when the id is unknown.
+
+  Trailing options (either instead of, or after, the timeout):
+  `shutdown: :kill | :graceful` (default `:kill`) and `grace: ms`
+  (default 1000) for graceful termination.
   """
-  @spec remove_standalone_worker(atom(), any(), non_neg_integer()) ::
+  @spec remove_standalone_worker(atom(), any(), non_neg_integer() | keyword(), keyword()) ::
           :ok | {:error, term()}
-  def remove_standalone_worker(sup_id, worker_id, timeout \\ @default_time) do
+  def remove_standalone_worker(sup_id, worker_id, timeout_or_opts \\ @default_time, opts \\ []) do
     SuperWorker.Log.debug(fn ->
       "SuperWorker, Supervisor, remove standalone worker, supervisor: #{inspect(sup_id)},  worker id: #{inspect(worker_id)}"
     end)
 
-    get_partition_and_send(sup_id, :remove_standalone_worker, worker_id, timeout)
+    {timeout, opts} = split_timeout_opts(timeout_or_opts, opts)
+
+    case validate_shutdown_opts(opts) do
+      :ok ->
+        get_partition_and_send(
+          sup_id,
+          :remove_standalone_worker,
+          {worker_id, opts},
+          {nil, worker_id},
+          timeout
+        )
+
+      {:error, _} = error ->
+        error
+    end
   end
 
   @doc """
@@ -769,28 +833,63 @@ defmodule SuperWorker.Supervisor do
 
   @doc """
   remove a worker out of group
+
+  Trailing options (either instead of, or after, the timeout):
+  `shutdown: :kill | :graceful` (default `:kill`) and `grace: ms`.
+  With `:shutdown: :graceful`, GenServer workers run `terminate/2` and
+  fun/MFA workers receive `{:super_worker_shutdown, ref}` before bounded
+  force-kill escalation; worker state rows are cleaned exactly as for
+  abrupt removal.
   """
-  @spec remove_group_worker(atom(), any(), any(), non_neg_integer()) ::
+  @spec remove_group_worker(atom(), any(), any(), non_neg_integer() | keyword(), keyword()) ::
           :ok | {:error, any()}
-  def remove_group_worker(sup_id, group_id, worker_id, timeout \\ @default_time) do
+  def remove_group_worker(
+        sup_id,
+        group_id,
+        worker_id,
+        timeout_or_opts \\ @default_time,
+        opts \\ []
+      ) do
     SuperWorker.Log.debug(fn ->
       "SuperWorker, Supervisor, remove worker from group, supervisor: #{inspect(sup_id)},  group id: #{inspect(group_id)}, worker id: #{inspect(worker_id)}"
     end)
 
-    get_partition_and_send(sup_id, :remove_group_worker, {worker_id, group_id}, timeout)
+    {timeout, opts} = split_timeout_opts(timeout_or_opts, opts)
+
+    case validate_shutdown_opts(opts) do
+      :ok ->
+        get_partition_and_send(
+          sup_id,
+          :remove_group_worker,
+          {worker_id, group_id, opts},
+          {group_id, worker_id},
+          timeout
+        )
+
+      {:error, _} = error ->
+        error
+    end
   end
 
   @doc """
   remove group
+
+  Trailing options as in `remove_group_worker/5` (`shutdown: :graceful`
+  terminates every member gracefully before rows are cleaned).
   """
-  @spec remove_group(atom(), any(), non_neg_integer()) ::
+  @spec remove_group(atom(), any(), non_neg_integer() | keyword(), keyword()) ::
           :ok | {:error, any()}
-  def remove_group(sup_id, group_id, timeout \\ @default_time) do
+  def remove_group(sup_id, group_id, timeout_or_opts \\ @default_time, opts \\ []) do
     SuperWorker.Log.debug(fn ->
       "SuperWorker, Supervisor, remove group, supervisor: #{inspect(sup_id)},  group id: #{inspect(group_id)}"
     end)
 
-    get_partition_and_send(sup_id, :remove_group, group_id, timeout)
+    {timeout, opts} = split_timeout_opts(timeout_or_opts, opts)
+
+    case validate_shutdown_opts(opts) do
+      :ok -> get_partition_and_send(sup_id, :remove_group, {group_id, opts}, group_id, timeout)
+      {:error, _} = error -> error
+    end
   end
 
   @doc """
@@ -855,6 +954,109 @@ defmodule SuperWorker.Supervisor do
     end)
 
     get_partition_and_send(sup_id, :restart_group, group_id, timeout)
+  end
+
+  @doc """
+  Adds many workers to a group in one call, reporting a per-worker outcome.
+
+  `workers` is a list of `{spec, opts}` tuples (same spec/opts shapes as
+  `add_group_worker/5`). Returns `{:ok, [{id, {:ok, id} | {:error, reason}}]}`
+  in input order; a duplicate or invalid entry fails only itself, valid
+  entries are still spawned.
+  """
+  @spec add_group_workers(atom(), any(), list(), non_neg_integer()) ::
+          {:ok, [{any(), {:ok, any()} | {:error, any()}}]}
+  def add_group_workers(sup_id, group_id, workers, timeout \\ @default_time)
+      when is_list(workers) do
+    outcomes =
+      Enum.map(workers, fn item ->
+        {spec, opts} = bulk_item(item)
+        id_hint = Keyword.get(opts, :id)
+        result = add_group_worker(sup_id, group_id, spec, opts, timeout)
+        {bulk_outcome_id(result, id_hint), result}
+      end)
+
+    {:ok, outcomes}
+  end
+
+  @doc """
+  Resizes a group to `target_count` workers without disturbing the
+  workers that stay. Scale-up spawns workers from the template
+  `{spec, opts}` (generated ids); scale-down removes the largest worker
+  ids first (deterministic). Returns `{:ok, resulting_count}`.
+  A template is required to scale up.
+  """
+  @spec resize_group(atom(), any(), non_neg_integer(), any(), keyword(), non_neg_integer()) ::
+          {:ok, non_neg_integer()} | {:error, any()}
+  def resize_group(
+        sup_id,
+        group_id,
+        target,
+        template \\ nil,
+        template_opts \\ [],
+        timeout \\ @default_time
+      ) do
+    if is_integer(target) and target >= 0 do
+      do_resize_group(sup_id, group_id, target, template, template_opts, timeout)
+    else
+      {:error, {:invalid_options, {:target, target}}}
+    end
+  end
+
+  defp do_resize_group(sup_id, group_id, target, nil, _template_opts, timeout) do
+    get_partition_and_send(
+      sup_id,
+      :resize_group,
+      {group_id, target, nil},
+      group_id,
+      timeout
+    )
+  end
+
+  defp do_resize_group(sup_id, group_id, target, template, template_opts, timeout) do
+    with {:ok, options} <- build_worker_config(:group, group_id, template, template_opts),
+         {:ok, worker} <- Worker.from_config(options) do
+      get_partition_and_send(
+        sup_id,
+        :resize_group,
+        {group_id, target, worker},
+        group_id,
+        timeout
+      )
+    end
+  end
+
+  @doc """
+  Replaces a running group worker's fun/MFA and options under the same
+  worker id, preserving group membership. The new spec is validated
+  first, so an invalid spec leaves the live worker untouched; the old
+  process is then terminated (see `shutdown: :graceful` / `grace: ms`
+  trailing options, extracted from `opts`) and the new spec spawned.
+  Returns `{:ok, worker_id}` or `{:error, :worker_not_found}`.
+  """
+  @spec replace_group_worker(atom(), any(), any(), any(), keyword(), non_neg_integer()) ::
+          {:ok, any()} | {:error, any()}
+  def replace_group_worker(
+        sup_id,
+        group_id,
+        worker_id,
+        spec,
+        opts \\ [],
+        timeout \\ @default_time
+      ) do
+    {shutdown_opts, worker_opts} = Keyword.split(opts, [:shutdown, :grace])
+
+    with :ok <- validate_shutdown_opts(shutdown_opts),
+         {:ok, options} <- build_worker_config(:group, group_id, spec, worker_opts),
+         {:ok, worker} <- Worker.from_config(options ++ [id: worker_id]) do
+      get_partition_and_send(
+        sup_id,
+        :replace_group_worker,
+        {group_id, worker, shutdown_opts},
+        {group_id, worker_id},
+        timeout
+      )
+    end
   end
 
   ## Chan APIs ##
@@ -938,28 +1140,62 @@ defmodule SuperWorker.Supervisor do
 
   @doc """
   remove a worker from chain.
+
+  Trailing options (either instead of, or after, the timeout):
+  `shutdown: :kill | :graceful` (default `:kill`) and `grace: ms`.
+  Chain worker processes handle `{:super_worker_shutdown, ref}` by
+  exiting with `:shutdown`; routing and state rows are cleaned exactly
+  as for abrupt removal.
   """
-  @spec remove_chain_worker(atom(), any(), any(), non_neg_integer()) ::
+  @spec remove_chain_worker(atom(), any(), any(), non_neg_integer() | keyword(), keyword()) ::
           :ok | {:error, term()}
-  def remove_chain_worker(sup_id, chain_id, worker_id, timeout \\ @default_time) do
+  def remove_chain_worker(
+        sup_id,
+        chain_id,
+        worker_id,
+        timeout_or_opts \\ @default_time,
+        opts \\ []
+      ) do
     SuperWorker.Log.debug(fn ->
       "SuperWorker, Supervisor, remove worker in chain, supervisor: #{inspect(sup_id)},  chain: #{inspect(chain_id)}, worker: #{inspect(worker_id)}"
     end)
 
-    get_partition_and_send(sup_id, :remove_chain_worker, {worker_id, chain_id}, timeout)
+    {timeout, opts} = split_timeout_opts(timeout_or_opts, opts)
+
+    case validate_shutdown_opts(opts) do
+      :ok ->
+        get_partition_and_send(
+          sup_id,
+          :remove_chain_worker,
+          {worker_id, chain_id, opts},
+          {chain_id, worker_id},
+          timeout
+        )
+
+      {:error, _} = error ->
+        error
+    end
   end
 
   @doc """
   remove chain.
+
+  Trailing options as in `remove_chain_worker/5` (`shutdown: :graceful`
+  terminates every chain worker gracefully before routing rows are cleaned).
   """
-  @spec remove_chain(atom(), any(), non_neg_integer()) ::
+  @spec remove_chain(atom(), any(), non_neg_integer() | keyword(), keyword()) ::
           :ok | {:error, term()}
-  def remove_chain(sup_id, chain_id, timeout \\ @default_time) do
+  def remove_chain(sup_id, chain_id, timeout_or_opts \\ @default_time, opts \\ []) do
     SuperWorker.Log.debug(fn ->
       "SuperWorker, Supervisor, remove chain, #{inspect(sup_id)}, #{inspect(chain_id)}"
     end)
 
-    get_partition_and_send(sup_id, :remove_chain, chain_id, timeout)
+    {timeout, opts} = split_timeout_opts(timeout_or_opts, opts)
+
+    case validate_shutdown_opts(opts) do
+      :ok -> get_partition_and_send(sup_id, :remove_chain, {chain_id, opts}, chain_id, timeout)
+      {:error, _} = error -> error
+    end
   end
 
   @doc """
@@ -973,6 +1209,96 @@ defmodule SuperWorker.Supervisor do
     end)
 
     get_partition_and_send(sup_id, :get_worker_pid, {worker_id, {:chain, chain_id}}, timeout)
+  end
+
+  @doc """
+  Adds many workers to a chain in one call, reporting a per-worker outcome.
+
+  `workers` is a list of `{spec, opts}` tuples (same spec/opts shapes as
+  `add_chain_worker/5`). Returns `{:ok, [{id, {:ok, id} | {:error, reason}}]}`
+  in input order; failures affect only their own entry.
+  """
+  @spec add_chain_workers(atom(), any(), list(), non_neg_integer()) ::
+          {:ok, [{any(), {:ok, any()} | {:error, any()}}]}
+  def add_chain_workers(sup_id, chain_id, workers, timeout \\ @default_time)
+      when is_list(workers) do
+    outcomes =
+      Enum.map(workers, fn item ->
+        {spec, opts} = bulk_item(item)
+        id_hint = Keyword.get(opts, :id)
+        result = add_chain_worker(sup_id, chain_id, spec, opts, timeout)
+        {bulk_outcome_id(result, id_hint), result}
+      end)
+
+    {:ok, outcomes}
+  end
+
+  @doc """
+  Resizes a chain node to `target_count` replicas in place, preserving
+  node order and routing. `worker_id` may be the node id or any of its
+  replica ids (`{:multi_workers, node_id, i}`). Scale-up adds replicas
+  with the next indexes using the node's existing spec; scale-down
+  removes the highest replica indexes first. Trailing `opts` accept
+  `shutdown: :graceful` and `grace: ms` for removed replicas.
+  Returns `{:ok, resulting_replica_count}` or
+  `{:error, :worker_not_found}` when the node does not exist.
+  """
+  @spec scale_chain_worker(atom(), any(), any(), non_neg_integer(), keyword(), non_neg_integer()) ::
+          {:ok, non_neg_integer()} | {:error, any()}
+  def scale_chain_worker(
+        sup_id,
+        chain_id,
+        worker_id,
+        target,
+        opts \\ [],
+        timeout \\ @default_time
+      ) do
+    case validate_shutdown_opts(opts) do
+      :ok ->
+        get_partition_and_send(
+          sup_id,
+          :scale_chain_worker,
+          {chain_id, worker_id, target, opts},
+          chain_id,
+          timeout
+        )
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  @doc """
+  Replaces a running chain worker's fun/MFA and options under the same
+  id and order, preserving chain order and routing. The new spec is
+  validated first; the old process is then terminated (trailing
+  `shutdown: :graceful` / `grace: ms` options honoured) and the new
+  spec spawned in its place. Returns `{:ok, worker_id}` or
+  `{:error, :worker_not_found}`.
+  """
+  @spec replace_chain_worker(atom(), any(), any(), any(), keyword(), non_neg_integer()) ::
+          {:ok, any()} | {:error, any()}
+  def replace_chain_worker(
+        sup_id,
+        chain_id,
+        worker_id,
+        spec,
+        opts \\ [],
+        timeout \\ @default_time
+      ) do
+    {shutdown_opts, worker_opts} = Keyword.split(opts, [:shutdown, :grace])
+
+    with :ok <- validate_shutdown_opts(shutdown_opts),
+         {:ok, options} <- build_worker_config(:chain, chain_id, spec, worker_opts),
+         {:ok, worker} <- Worker.from_config(options ++ [id: worker_id]) do
+      get_partition_and_send(
+        sup_id,
+        :replace_chain_worker,
+        {chain_id, worker, shutdown_opts},
+        {chain_id, worker_id},
+        timeout
+      )
+    end
   end
 
   ## Call Backs
@@ -1277,6 +1603,13 @@ defmodule SuperWorker.Supervisor do
       try do
         GenServer.call(sup_id, call, timeout)
       catch
+        :exit, {:timeout, _} ->
+          Logger.error(
+            "SuperWorker, Supervisor, call #{inspect(call)} on supervisor #{inspect(sup_id)} timed out"
+          )
+
+          {:error, :timeout}
+
         :exit, reason ->
           Logger.error(
             "SuperWorker, Supervisor, call #{inspect(call)} on supervisor #{inspect(sup_id)} failed, reason: #{inspect(reason)}"
@@ -1285,7 +1618,7 @@ defmodule SuperWorker.Supervisor do
           {:error, :supervisor_not_responding}
       end
     else
-      {:error, :not_running}
+      {:error, :supervisor_not_found}
     end
   end
 
@@ -1408,6 +1741,66 @@ defmodule SuperWorker.Supervisor do
         error
     end
   end
+
+  # Removal APIs accept trailing shutdown options either in place of the
+  # timeout argument (`remove_group_worker(sup, group, worker, shutdown:
+  # :graceful)`) or after it (`remove_group_worker(sup, group, worker,
+  # 5_000, shutdown: :graceful, grace: 200)`). Existing callers passing a
+  # plain timeout keep working unchanged.
+  defp split_timeout_opts(timeout_or_opts, opts) when is_list(timeout_or_opts) do
+    {@default_time, opts ++ timeout_or_opts}
+  end
+
+  defp split_timeout_opts(timeout, opts), do: {timeout, opts}
+
+  defp validate_shutdown_opts(opts) do
+    case Termination.normalize_opts(opts) do
+      {:ok, _} -> :ok
+      {:error, _} = error -> error
+    end
+  end
+
+  # Builds the Worker.from_config/1 options for a user spec in the same
+  # shapes add_*_worker/5 accepts: {m, f, a} MFA, {:fun, fun}, fun/0|1,
+  # {GenServerModule, init_arg}, or a bare GenServer module.
+  defp build_worker_config(type, parent, {m, f, a} = _spec, opts)
+       when is_atom(m) and is_atom(f) and is_list(a) and is_list(opts) do
+    {:ok, [fun: {m, f, a}, type: type, parent: parent] ++ opts}
+  end
+
+  defp build_worker_config(type, parent, {:fun, fun} = _spec, opts)
+       when is_function(fun) and is_list(opts) do
+    {:ok, [fun: {:fun, fun}, type: type, parent: parent] ++ opts}
+  end
+
+  defp build_worker_config(type, parent, fun, opts) when is_function(fun) and is_list(opts) do
+    {:ok, [fun: {:fun, fun}, type: type, parent: parent] ++ opts}
+  end
+
+  defp build_worker_config(type, parent, {module, _init_arg} = spec, opts)
+       when is_atom(module) and is_list(opts) do
+    case convert_gen_server_specs(spec, opts) do
+      {:error, _} = error -> error
+      options -> {:ok, [type: type, parent: parent] ++ options}
+    end
+  end
+
+  defp build_worker_config(type, parent, module, opts)
+       when is_atom(module) and is_list(opts) do
+    build_worker_config(type, parent, {module, []}, opts)
+  end
+
+  defp build_worker_config(_type, _parent, spec, _opts) do
+    {:error, {:invalid_options, {:invalid_worker_spec, spec}}}
+  end
+
+  @spec bulk_item(any()) :: {any(), keyword()}
+  defp bulk_item({spec, opts}) when is_list(opts), do: {spec, opts}
+  defp bulk_item(spec), do: {spec, []}
+
+  @spec bulk_outcome_id({:ok, any()} | {:error, any()}, any()) :: any()
+  defp bulk_outcome_id({:ok, id}, _hint), do: id
+  defp bulk_outcome_id({:error, _}, hint), do: hint
 
   @spec do_add_worker(atom(), list(), non_neg_integer()) ::
           {:ok, any()} | {:error, any()}

@@ -214,9 +214,9 @@ defmodule SuperWorker.ConfigLoader.ParserTest do
 
   describe "parse/1 with invalid configurations" do
     test "returns error for non-list configuration" do
-      assert {:error, :invalid_config_format} = Parser.parse("not a list")
-      assert {:error, :invalid_config_format} = Parser.parse(%{})
-      assert {:error, :invalid_config_format} = Parser.parse(123)
+      assert {:error, {:invalid_options, :invalid_config_format}} = Parser.parse("not a list")
+      assert {:error, {:invalid_options, :invalid_config_format}} = Parser.parse(%{})
+      assert {:error, {:invalid_options, :invalid_config_format}} = Parser.parse(123)
     end
 
     test "keeps a pid link option" do
@@ -270,17 +270,17 @@ defmodule SuperWorker.ConfigLoader.ParserTest do
     end
 
     test "returns error when groups is not a list" do
-      assert {:error, {:invalid_groups, "groups must be a list"}} =
+      assert {:error, {:invalid_options, {:invalid_groups, "groups must be a list"}}} =
                Parser.parse(groups: :nope)
     end
 
     test "returns error when chains is not a list" do
-      assert {:error, {:invalid_chains, "chains must be a list"}} =
+      assert {:error, {:invalid_options, {:invalid_chains, "chains must be a list"}}} =
                Parser.parse(chains: :nope)
     end
 
     test "returns error when workers is not a list" do
-      assert {:error, {:invalid_workers, "workers must be a list"}} =
+      assert {:error, {:invalid_options, {:invalid_workers, "workers must be a list"}}} =
                Parser.parse(workers: :nope)
     end
 
@@ -311,7 +311,8 @@ defmodule SuperWorker.ConfigLoader.ParserTest do
         ]
       ]
 
-      assert {:error, {:worker_parsing_errors, [error: {:invalid_worker_config, _}]}} =
+      assert {:error,
+              {:invalid_options, {:worker_parsing_errors, [error: {:invalid_worker_config, _}]}}} =
                Parser.parse(config)
     end
 
@@ -330,12 +331,13 @@ defmodule SuperWorker.ConfigLoader.ParserTest do
       ]
 
       assert {:error,
-              {:group_parsing_errors,
-               [
-                 error:
-                   {:invalid_group_config,
-                    {:error, {:workers_parsing_errors, [error: {:invalid_worker_spec, _}]}}}
-               ]}} = Parser.parse(config)
+              {:invalid_options,
+               {:group_parsing_errors,
+                [
+                  error:
+                    {:invalid_group_config,
+                     {:error, {:workers_parsing_errors, [error: {:invalid_worker_spec, _}]}}}
+                ]}}} = Parser.parse(config)
     end
 
     test "parses standalone worker with a task" do
@@ -357,7 +359,7 @@ defmodule SuperWorker.ConfigLoader.ParserTest do
         ]
       ]
 
-      assert {:error, {:worker_parsing_errors, [error: {:invalid_task, _}]}} =
+      assert {:error, {:invalid_options, {:worker_parsing_errors, [error: {:invalid_task, _}]}}} =
                Parser.parse(config)
     end
 
@@ -383,7 +385,7 @@ defmodule SuperWorker.ConfigLoader.ParserTest do
         ]
       ]
 
-      assert {:error, {:group_parsing_errors, _}} = Parser.parse(config)
+      assert {:error, {:invalid_options, {:group_parsing_errors, _}}} = Parser.parse(config)
     end
 
     test "returns error for chain without id" do
@@ -396,7 +398,7 @@ defmodule SuperWorker.ConfigLoader.ParserTest do
         ]
       ]
 
-      assert {:error, {:chain_parsing_errors, _}} = Parser.parse(config)
+      assert {:error, {:invalid_options, {:chain_parsing_errors, _}}} = Parser.parse(config)
     end
 
     test "returns error for worker without mfa or fun" do
@@ -408,7 +410,7 @@ defmodule SuperWorker.ConfigLoader.ParserTest do
         ]
       ]
 
-      assert {:error, {:worker_parsing_errors, _}} = Parser.parse(config)
+      assert {:error, {:invalid_options, {:worker_parsing_errors, _}}} = Parser.parse(config)
     end
 
     test "returns error for invalid mfa format" do
@@ -421,7 +423,7 @@ defmodule SuperWorker.ConfigLoader.ParserTest do
         ]
       ]
 
-      assert {:error, {:worker_parsing_errors, _}} = Parser.parse(config)
+      assert {:error, {:invalid_options, {:worker_parsing_errors, _}}} = Parser.parse(config)
     end
 
     test "returns error for invalid mfa tuple" do
@@ -434,7 +436,7 @@ defmodule SuperWorker.ConfigLoader.ParserTest do
         ]
       ]
 
-      assert {:error, {:worker_parsing_errors, _}} = Parser.parse(config)
+      assert {:error, {:invalid_options, {:worker_parsing_errors, _}}} = Parser.parse(config)
     end
 
     test "returns error for invalid function arity" do
@@ -447,7 +449,7 @@ defmodule SuperWorker.ConfigLoader.ParserTest do
         ]
       ]
 
-      assert {:error, {:worker_parsing_errors, _}} = Parser.parse(config)
+      assert {:error, {:invalid_options, {:worker_parsing_errors, _}}} = Parser.parse(config)
     end
 
     test "returns error for group with invalid id type" do
@@ -460,7 +462,7 @@ defmodule SuperWorker.ConfigLoader.ParserTest do
         ]
       ]
 
-      assert {:error, {:group_parsing_errors, _}} = Parser.parse(config)
+      assert {:error, {:invalid_options, {:group_parsing_errors, _}}} = Parser.parse(config)
     end
 
     test "returns error for chain with invalid id type" do
@@ -473,7 +475,7 @@ defmodule SuperWorker.ConfigLoader.ParserTest do
         ]
       ]
 
-      assert {:error, {:chain_parsing_errors, _}} = Parser.parse(config)
+      assert {:error, {:invalid_options, {:chain_parsing_errors, _}}} = Parser.parse(config)
     end
   end
 
@@ -721,7 +723,8 @@ defmodule SuperWorker.ConfigLoader.ParserTest do
         groups: [{:g, [restart_strategy: :sometimes, workers: []]}]
       ]
 
-      assert {:error, {:group_parsing_errors, [error: {:invalid_group_config, _}]}} =
+      assert {:error,
+              {:invalid_options, {:group_parsing_errors, [error: {:invalid_group_config, _}]}}} =
                Parser.parse(config)
     end
 
@@ -743,7 +746,8 @@ defmodule SuperWorker.ConfigLoader.ParserTest do
         workers: ["not a keyword list"]
       ]
 
-      assert {:error, {:worker_parsing_errors, [error: {:invalid_worker_config, _}]}} =
+      assert {:error,
+              {:invalid_options, {:worker_parsing_errors, [error: {:invalid_worker_config, _}]}}} =
                Parser.parse(config)
     end
 
@@ -755,7 +759,7 @@ defmodule SuperWorker.ConfigLoader.ParserTest do
         ]
       ]
 
-      assert {:error, {:worker_parsing_errors, [error: {:invalid_task, _}]}} =
+      assert {:error, {:invalid_options, {:worker_parsing_errors, [error: {:invalid_task, _}]}}} =
                Parser.parse(config)
     end
 

@@ -23,12 +23,16 @@ defmodule SuperWorker.Supervisor.ErrorHandler do
     worker_already_exists: "Worker already exists",
     group_already_exists: "Group already exists",
     chain_already_exists: "Chain already exists",
-    supervisor_already_exists: "Supervisor already exists"
+    supervisor_already_exists: "Supervisor already exists",
+    pool_not_found: "Pool not found",
+    pool_already_exists: "Pool already exists",
+    timeout: "Operation timed out"
   }
 
   def message(%{reason: reason}) do
     case reason do
-      {type, details} when type in [:invalid_options, :invalid_config, :custom] ->
+      {type, details}
+      when type in [:invalid_options, :invalid_config, :custom, :spawn_failed] ->
         format_detailed_message(type, details)
 
       reason when is_atom(reason) ->
@@ -48,6 +52,9 @@ defmodule SuperWorker.Supervisor.ErrorHandler do
   defp format_detailed_message(:custom, details),
     do: "A custom error occurred: #{inspect(details)}"
 
+  defp format_detailed_message(:spawn_failed, cause),
+    do: "Failed to start process: #{inspect(cause)}"
+
   @type error_reason ::
           :not_found
           | :already_exists
@@ -65,10 +72,14 @@ defmodule SuperWorker.Supervisor.ErrorHandler do
           | :group_already_exists
           | :chain_already_exists
           | :supervisor_already_exists
+          | :pool_not_found
+          | :pool_already_exists
+          | :timeout
           # With details
           | {:invalid_options, term()}
           | {:invalid_config, term()}
           | {:custom, term()}
+          | {:spawn_failed, term()}
 
   @type error_tuple :: {:error, error_reason}
 
@@ -82,6 +93,7 @@ defmodule SuperWorker.Supervisor.ErrorHandler do
       :group -> {:error, :group_not_found}
       :chain -> {:error, :chain_not_found}
       :supervisor -> {:error, :supervisor_not_found}
+      :pool -> {:error, :pool_not_found}
       _ -> {:error, :not_found}
     end
   end
@@ -96,6 +108,7 @@ defmodule SuperWorker.Supervisor.ErrorHandler do
       :group -> {:error, :group_already_exists}
       :chain -> {:error, :chain_already_exists}
       :supervisor -> {:error, :supervisor_already_exists}
+      :pool -> {:error, :pool_already_exists}
       _ -> {:error, :already_exists}
     end
   end
@@ -114,6 +127,22 @@ defmodule SuperWorker.Supervisor.ErrorHandler do
   @spec invalid_config(term) :: error_tuple
   def invalid_config(details) do
     {:error, {:invalid_config, details}}
+  end
+
+  @doc """
+  Creates a standardized spawn/start failure error preserving the cause.
+  """
+  @spec spawn_failed(term()) :: error_tuple
+  def spawn_failed(cause) do
+    {:error, {:spawn_failed, cause}}
+  end
+
+  @doc """
+  Creates a standardized caller-facing timeout error.
+  """
+  @spec timeout :: error_tuple
+  def timeout do
+    {:error, :timeout}
   end
 
   @doc """

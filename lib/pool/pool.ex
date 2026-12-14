@@ -99,7 +99,7 @@ defmodule SuperWorker.Pool do
     `SuperWorker.Pool.Middleware.CircuitBreaker` when it is in `:middleware`:
     `failure_threshold:` (default 5), `reset_timeout:` ms (default 10_000).
     Both must be positive integers, otherwise `start_link` returns
-    `{:error, {:invalid, _}}`.
+    `{:error, {:invalid_options, _}}`.
   - `:max_restarts` — restart intensity ceiling shared by the pool supervisor
     and each partition supervisor (default: 10). A worker that crash-loops in
     `init/1` burns this budget and then takes its partition down instead of
@@ -461,8 +461,8 @@ defmodule SuperWorker.Pool do
   defp validate_name(opts) do
     case Keyword.fetch(opts, :name) do
       {:ok, name} when is_atom(name) and name != nil -> {:ok, name}
-      {:ok, name} -> {:error, {:invalid, {:name, name}}}
-      :error -> {:error, {:missing, :name}}
+      {:ok, name} -> {:error, {:invalid_options, {:name, name}}}
+      :error -> {:error, {:invalid_options, {:missing, :name}}}
     end
   end
 
@@ -472,7 +472,7 @@ defmodule SuperWorker.Pool do
 
     cond do
       not is_nil(task) and not is_nil(worker) ->
-        {:error, {:invalid, {:task, "give either :task or :worker, not both"}}}
+        {:error, {:invalid_options, {:task, "give either :task or :worker, not both"}}}
 
       is_function(task, 1) ->
         {:ok, %{task: {:fun, task}, worker: nil}}
@@ -490,7 +490,7 @@ defmodule SuperWorker.Pool do
         {:ok, %{task: nil, worker: worker}}
 
       true ->
-        {:error, {:invalid, {:task, task || worker}}}
+        {:error, {:invalid_options, {:task, task || worker}}}
     end
   end
 
@@ -508,7 +508,7 @@ defmodule SuperWorker.Pool do
     if is_integer(value) and value > 0 do
       {:ok, value}
     else
-      {:error, {:invalid, {key, value}}}
+      {:error, {:invalid_options, {key, value}}}
     end
   end
 
@@ -518,7 +518,7 @@ defmodule SuperWorker.Pool do
     if is_integer(value) and value >= 0 do
       {:ok, value}
     else
-      {:error, {:invalid, {key, value}}}
+      {:error, {:invalid_options, {key, value}}}
     end
   end
 
@@ -528,7 +528,7 @@ defmodule SuperWorker.Pool do
     if routing in @routing_options do
       {:ok, routing}
     else
-      {:error, {:invalid, {:routing, routing}}}
+      {:error, {:invalid_options, {:routing, routing}}}
     end
   end
 
@@ -540,7 +540,7 @@ defmodule SuperWorker.Pool do
       if Backoff.valid?(backoff) do
         {:ok, %{max_attempts: max_attempts, backoff: backoff}}
       else
-        {:error, {:invalid, {:retry, backoff}}}
+        {:error, {:invalid_options, {:retry, backoff}}}
       end
     end
   end
@@ -551,7 +551,7 @@ defmodule SuperWorker.Pool do
     if is_list(middleware) and Enum.all?(middleware, &valid_middleware?/1) do
       {:ok, middleware}
     else
-      {:error, {:invalid, {:middleware, middleware}}}
+      {:error, {:invalid_options, {:middleware, middleware}}}
     end
   end
 
@@ -567,16 +567,16 @@ defmodule SuperWorker.Pool do
 
     cond do
       not is_list(breaker) ->
-        {:error, {:invalid, {:circuit_breaker, breaker}}}
+        {:error, {:invalid_options, {:circuit_breaker, breaker}}}
 
       not valid_threshold?(Keyword.get(breaker, :failure_threshold, 5)) ->
         {:error,
-         {:invalid,
+         {:invalid_options,
           {{:circuit_breaker, :failure_threshold}, Keyword.get(breaker, :failure_threshold, 5)}}}
 
       not valid_threshold?(Keyword.get(breaker, :reset_timeout, 10_000)) ->
         {:error,
-         {:invalid,
+         {:invalid_options,
           {{:circuit_breaker, :reset_timeout}, Keyword.get(breaker, :reset_timeout, 10_000)}}}
 
       true ->

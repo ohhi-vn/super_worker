@@ -720,6 +720,463 @@ defmodule SuperWorker.FunctionChainTest do
     assert {:error, :not_found} = ETS.get(run_id)
   end
 
+  # ── Coverage: build-time validation ─────────────────────────────────────
+
+  test "add_parallel rejects a malformed branch entry" do
+    assert_raise ArgumentError, ~r/invalid parallel branch/, fn ->
+      FC.add_parallel(FC.new(), :fan, [:not_a_branch])
+    end
+  end
+
+  test "add_parallel rejects an invalid join" do
+    assert_raise ArgumentError, ~r/invalid join/, fn ->
+      FC.add_parallel(FC.new(), :fan, [], join: :bogus)
+    end
+  end
+
+  test "add_parallel rejects an invalid on_branch_error" do
+    assert_raise ArgumentError, ~r/invalid on_branch_error/, fn ->
+      FC.add_parallel(FC.new(), :fan, [], on_branch_error: :bogus)
+    end
+  end
+
+  test "add rejects an invalid on_error strategy and on_skip policy" do
+    assert_raise ArgumentError, ~r/invalid on_error strategy/, fn ->
+      FC.add(FC.new(), :s, fn n -> {:ok, n} end, on_error: :bogus)
+    end
+
+    assert_raise ArgumentError, ~r/invalid on_skip policy/, fn ->
+      FC.add(FC.new(), :s, fn n -> {:ok, n} end, on_skip: :bogus)
+    end
+  end
+
+  test "named add with an unrecognized fun_spec raises from classify!" do
+    assert_raise ArgumentError, ~r/unrecognized fun_spec: :bogus_spec/, fn ->
+      FC.add(FC.new(), :s, :bogus_spec, [])
+    end
+  end
+
+  test "MFA step naming a nonexistent function still builds (arity unverifiable)" do
+    chain = FC.add(FC.new(), :s, {__MODULE__, :definitely_not_here, [1]})
+    assert %FC{steps: [%FC.Step{id: :s}]} = chain
+  end
+
+  test "override_args leaves non-matching steps untouched" do
+    base =
+      FC.new()
+      |> FC.add(:a, {__MODULE__, :add, [1]})
+      |> FC.add(:b, {__MODULE__, :add, [10]})
+
+    variant = FC.override_args(base, :b, [100])
+
+    assert {:ok, 16} = FC.run(base, 5)
+    assert {:ok, 106} = FC.run(variant, 5)
+  end
+
+  # ── Coverage: arg resolution failures ───────────────────────────────────
+
+  test "retry counts a failing arg resolver as an attempt and then exhausts" do
+    chain =
+      FC.new(return_context: true)
+      |> FC.add(:add, {__MODULE__, :add, [{:call, fn _ctx -> raise "ctx boom" end}]},
+        on_error: :retry,
+        max_retries: 1
+      )
+
+    assert {:error, {:exception, %RuntimeError{message: "ctx boom"}, _stack}, %{step: :add}} =
+             FC.run(chain, 1)
+  end
+
+  test "a throwing arg resolver is normalized to {:throw, _}" do
+    chain =
+      FC.new(return_context: true)
+      |> FC.add(:add, {__MODULE__, :add, [{:call, fn _ctx -> throw(:arg_ball) end}]})
+
+    assert {:error, {:throw, :arg_ball}, %{step: :add}} = FC.run(chain, 1)
+  end
+
+  test "plain {:context, key} and {:call, fun/2} markers resolve" do
+    context_chain =
+      FC.new() |> FC.add(:add, {__MODULE__, :add, [{:context, :extra}]})
+
+    assert {:ok, 5} = FC.run(context_chain, 2, context: %{extra: 3})
+
+    call_chain =
+      FC.new()
+      |> FC.add(:add, {__MODULE__, :add, [{:call, fn value, ctx -> value + ctx.extra end}]})
+
+    assert {:ok, 7} = FC.run(call_chain, 2, context: %{extra: 3})
+  end
+
+  test "keyword-pair {:from_step, _} and {:call, fun/2} markers resolve in place" do
+    from_step_chain =
+      FC.new()
+      |> FC.add(:first, fn _ -> {:ok, :stripe} end)
+      |> FC.add(:charge, {__MODULE__, :charge, [gateway: {:from_step, :first}, key: "k"]})
+
+    assert {:ok, %{gateway: :stripe, key: "k", amount: :stripe}} =
+             FC.run(from_step_chain, 5)
+
+    call_chain =
+      FC.new()
+      |> FC.add(
+        :charge2,
+        {__MODULE__, :charge2, [gateway: {:call, fn value, ctx -> ctx.gw <> "-#{value}" end}]}
+      )
+
+    assert {:ok, %{gateway: "stripe-5", amount: 5}} =
+             FC.run(call_chain, 5, context: %{gw: "stripe"})
+  end
+
+  test "an invalid runtime arg override keeps the base args and warns" do
+    chain = FC.new() |> FC.add(:add, {__MODULE__, :add, [1]})
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert {:ok, 6} = FC.run(chain, 5, arg_overrides: %{add: 12_345})
+      end)
+
+    assert log =~ "invalid arg override"
+  end
+
+  test "unmatched arg_overrides warn when chain logging is on" do
+    chain = FC.new(log: true) |> FC.add(:add, {__MODULE__, :add, [1]})
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert {:ok, 6} = FC.run(chain, 5, arg_overrides: %{unknown_step: [99]})
+      end)
+
+    assert log =~ "unmatched arg_overrides keys [:unknown_step]"
+  end
+
+  test "log: true runs steps through the debug logging path" do
+    # Logger.debug lines execute (and are dropped at the test env's
+    # :warning level unless captured); assert the run result only.
+    chain = FC.new(log: true) |> FC.add(:inc, fn n -> {:ok, n + 1} end)
+
+    assert {:ok, 6} = FC.run(chain, 5)
+  end
+
+  # ── Coverage: parallel joins and branch failures ────────────────────────
+
+  test "parallel join :map with on_branch_error: :ignore_failed drops failures" do
+    chain =
+      FC.new()
+      |> FC.add_parallel(
+        :fanout,
+        [
+          {:ok_branch, FC.new() |> FC.add(:a, fn n -> {:ok, n} end)},
+          {:bad_branch, FC.new() |> FC.add(:b, fn _ -> {:error, :boom} end)}
+        ],
+        join: :map,
+        on_branch_error: :ignore_failed
+      )
+
+    assert {:ok, %{ok_branch: 5}} = FC.run(chain, 5)
+  end
+
+  test "parallel join :map with on_branch_error: :collect_errors reports per-branch errors" do
+    chain =
+      FC.new()
+      |> FC.add_parallel(
+        :fanout,
+        [
+          {:ok_branch, FC.new() |> FC.add(:a, fn n -> {:ok, n} end)},
+          {:bad_branch, FC.new() |> FC.add(:b, fn _ -> {:error, :boom} end)}
+        ],
+        join: :map,
+        on_branch_error: :collect_errors
+      )
+
+    assert {:ok, %{ok_branch: 5, bad_branch: {:error, :boom}}} = FC.run(chain, 5)
+  end
+
+  test "parallel join :map with :halt_all returns the first branch error" do
+    chain =
+      FC.new()
+      |> FC.add_parallel(
+        :fanout,
+        [
+          {:ok_branch, FC.new() |> FC.add(:a, fn n -> {:ok, n} end)},
+          {:bad_branch, FC.new() |> FC.add(:b, fn _ -> {:error, :boom} end)}
+        ],
+        join: :map
+      )
+
+    assert {:error, :boom} = FC.run(chain, 5)
+  end
+
+  test "parallel join :list with :collect_errors succeeds when all branches succeed" do
+    chain =
+      FC.new()
+      |> FC.add_parallel(
+        :fanout,
+        [
+          {:a, FC.new() |> FC.add(:a, fn n -> {:ok, n} end)},
+          {:b, FC.new() |> FC.add(:b, fn n -> {:ok, n * 2} end)}
+        ],
+        on_branch_error: :collect_errors
+      )
+
+    assert {:ok, [5, 10]} = FC.run(chain, 5)
+  end
+
+  test "custom parallel join returning {:error, _} fails the step with that reason" do
+    chain =
+      FC.new()
+      |> FC.add_parallel(:fanout, [{:a, FC.new() |> FC.add(:a, fn n -> {:ok, n} end)}],
+        join: fn _results -> {:error, :joined_bad} end
+      )
+
+    assert {:error, :joined_bad} = FC.run(chain, 5)
+  end
+
+  test "custom parallel join that raises or throws is normalized" do
+    raising =
+      FC.new()
+      |> FC.add_parallel(:fan, [{:a, FC.new() |> FC.add(:a, fn n -> {:ok, n} end)}],
+        join: fn _ -> raise "join boom" end
+      )
+
+    assert {:error, {:exception, %RuntimeError{message: "join boom"}, _stack}} =
+             FC.run(raising, 5)
+
+    throwing =
+      FC.new()
+      |> FC.add_parallel(:fan, [{:a, FC.new() |> FC.add(:a, fn n -> {:ok, n} end)}],
+        join: fn _ -> throw(:join_ball) end
+      )
+
+    assert {:error, {:throw, :join_ball}} = FC.run(throwing, 5)
+  end
+
+  test "parallel branch that dies untrappably surfaces as {:branch_exit, reason}" do
+    # Trap the killed task's exit signal so the stream yields {:exit, _}
+    # instead of killing this linked test process.
+    Process.flag(:trap_exit, true)
+
+    chain =
+      FC.new()
+      |> FC.add_parallel(:fanout, [
+        {:dying,
+         FC.new()
+         |> FC.add(:dying, fn _n ->
+           Process.exit(self(), :kill)
+           {:ok, :never}
+         end)}
+      ])
+
+    assert {:error, {:branch_exit, :killed}} = FC.run(chain, 5)
+  end
+
+  test "parallel branch raising (sub-chain rescue off) is rescued per branch" do
+    sub = FC.new(rescue_exceptions: false) |> FC.add(:boom, fn _ -> raise "branch boom" end)
+    chain = FC.new() |> FC.add_parallel(:fanout, [{:bad, sub}])
+
+    assert {:error, {:exception, %RuntimeError{message: "branch boom"}, _stack}} =
+             FC.run(chain, 5)
+  end
+
+  test "parallel branch throwing (sub-chain rescue off) is caught per branch" do
+    sub = FC.new(rescue_exceptions: false) |> FC.add(:ball, fn _ -> throw(:branch_ball) end)
+    chain = FC.new() |> FC.add_parallel(:fanout, [{:bad, sub}])
+
+    assert {:error, {:throw, :branch_ball}} = FC.run(chain, 5)
+  end
+
+  # ── Coverage: branch sub-run normalization ──────────────────────────────
+
+  test "routed sub-chain failure (2-tuple and context 3-tuple) reaches the caller" do
+    plain =
+      FC.new()
+      |> FC.add_branch(:route, [
+        {fn _ -> true end, FC.new() |> FC.add(:bad, fn _ -> {:error, :sub_boom} end)}
+      ])
+
+    assert {:error, :sub_boom} = FC.run(plain, 5)
+
+    contextual =
+      FC.new()
+      |> FC.add_branch(:route, [
+        {fn _ -> true end,
+         FC.new(return_context: true) |> FC.add(:bad, fn _ -> {:error, :sub_boom} end)}
+      ])
+
+    assert {:error, :sub_boom} = FC.run(contextual, 5)
+  end
+
+  test "routed sub-chain raise/throw is normalized by the parent's rescue setting" do
+    raising_sub =
+      FC.new(rescue_exceptions: false) |> FC.add(:boom, fn _ -> raise "route boom" end)
+
+    chain = FC.new() |> FC.add_branch(:route, [{fn _ -> true end, raising_sub}])
+    assert {:error, {:exception, %RuntimeError{message: "route boom"}, _stack}} = FC.run(chain, 5)
+
+    throwing_sub =
+      FC.new(rescue_exceptions: false) |> FC.add(:ball, fn _ -> throw(:route_ball) end)
+
+    chain2 = FC.new() |> FC.add_branch(:route, [{fn _ -> true end, throwing_sub}])
+    assert {:error, {:throw, :route_ball}} = FC.run(chain2, 5)
+  end
+
+  test "routed sub-chain raise/throw propagates when the parent does not rescue" do
+    raising_sub =
+      FC.new(rescue_exceptions: false) |> FC.add(:boom, fn _ -> raise "route boom" end)
+
+    chain =
+      FC.new(rescue_exceptions: false)
+      |> FC.add_branch(:route, [{fn _ -> true end, raising_sub}])
+
+    assert_raise RuntimeError, "route boom", fn -> FC.run(chain, 5) end
+
+    throwing_sub =
+      FC.new(rescue_exceptions: false) |> FC.add(:ball, fn _ -> throw(:route_ball) end)
+
+    chain2 =
+      FC.new(rescue_exceptions: false)
+      |> FC.add_branch(:route, [{fn _ -> true end, throwing_sub}])
+
+    result =
+      try do
+        FC.run(chain2, 5)
+        :no_throw
+      catch
+        :throw, value -> {:thrown, value}
+      end
+
+    assert {:thrown, :route_ball} = result
+  end
+
+  # ── Coverage: on_skip {:replace, _} failures ───────────────────────────
+
+  test "on_skip replace that raises flows through the error path" do
+    chain =
+      FC.new(return_context: true)
+      |> FC.add(:add, {__MODULE__, :add, [1]},
+        when: fn _ -> false end,
+        on_skip: {:replace, fn _ -> raise "replace boom" end}
+      )
+
+    assert {:error, {:exception, %RuntimeError{message: "replace boom"}, _stack}, %{step: :add}} =
+             FC.run(chain, 5)
+  end
+
+  test "on_skip replace that throws flows through the error path" do
+    chain =
+      FC.new(return_context: true)
+      |> FC.add(:add, {__MODULE__, :add, [1]},
+        when: fn _ -> false end,
+        on_skip: {:replace, fn _ -> throw(:replace_ball) end}
+      )
+
+    assert {:error, {:throw, :replace_ball}, %{step: :add}} = FC.run(chain, 5)
+  end
+
+  # ── Coverage: tracing and checkpoint-store failure ──────────────────────
+
+  test "tracing emits start/end spans for the run, steps and parallel fan-out" do
+    recorder = SuperWorker.FunctionChainTest.SpanRecorder
+    :persistent_term.put({__MODULE__, :span_recorder}, self())
+    on_exit(fn -> :persistent_term.erase({__MODULE__, :span_recorder}) end)
+
+    chain =
+      FC.new(tracing: recorder)
+      |> FC.add(:inc, fn n -> {:ok, n + 1} end)
+      |> FC.add_parallel(:fan, [
+        {:a, FC.new() |> FC.add(:a, fn n -> {:ok, n} end)}
+      ])
+
+    assert {:ok, [6]} = FC.run(chain, 5)
+
+    assert_received {:fc_span, :start, "function_chain.run", _meta}
+    assert_received {:fc_span, :start, "function_chain.step.:inc", _meta}
+    assert_received {:fc_span, :start, "function_chain.parallel.:fan", _meta}
+    assert_received {:fc_span, :end, "function_chain.step.:inc", %{result: :ok}}
+  end
+
+  test "a failing checkpoint store is logged and does not mask the run error" do
+    chain = FC.new() |> FC.add(:fail, fn _ -> {:error, :boom} end)
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert {:error, :boom} =
+                 FC.run(chain, 1, store: SuperWorker.FunctionChainTest.FailingStore)
+      end)
+
+    assert log =~ "failed to store checkpoint"
+  end
+
+  test "resume through a branch step resolves closure sub-steps via :step_resolver" do
+    {:ok, gate} = Agent.start_link(fn -> :fail end)
+    run_id = "branch-resume-#{System.unique_integer([:positive])}"
+
+    branch_sub = FC.new() |> FC.add(:closure_step, fn n -> {:ok, n + 1} end)
+
+    chain =
+      FC.new()
+      |> FC.add(:guarded, {__MODULE__, :guarded, []}, on_error: :halt, args: [gate: gate])
+      |> FC.add_branch(:route, [{fn _ -> true end, branch_sub}])
+      |> FC.add(:last, {__MODULE__, :mul10, []})
+
+    assert {:error, :gate_closed} = FC.run(chain, 1, store: ETS, run_id: run_id)
+
+    assert_raise SuperWorker.FunctionChain.NotResumableError, ~r/:route/, fn ->
+      FC.resume(chain, run_id: run_id, store: ETS)
+    end
+
+    Agent.update(gate, fn _ -> :pass end)
+
+    resolver = fn
+      :closure_step -> {__MODULE__, :add, [1]}
+      other -> raise "unexpected resolver call for #{inspect(other)}"
+    end
+
+    assert {:ok, 20} = FC.resume(chain, run_id: run_id, store: ETS, step_resolver: resolver)
+  end
+
+  test "branch step ids (incl. routed/default sub-steps) are tracked in step_ids" do
+    routed = FC.new() |> FC.add(:routed_step, {__MODULE__, :add, [1]})
+    default = FC.new() |> FC.add(:default_step, {__MODULE__, :add, [2]})
+
+    chain =
+      FC.new(log: true)
+      |> FC.add_branch(:route, [{fn _ -> true end, routed}], default: default)
+
+    assert MapSet.member?(chain.step_ids, :route)
+    assert MapSet.member?(chain.step_ids, :routed_step)
+    assert MapSet.member?(chain.step_ids, :default_step)
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert {:ok, 105} =
+                 FC.run(chain, 5, arg_overrides: %{routed_step: {:replace, [100]}})
+      end)
+
+    refute log =~ "unmatched arg_overrides"
+  end
+
+  test "resume resumability check walks branch routes and a nil default" do
+    {:ok, gate} = Agent.start_link(fn -> :fail end)
+    run_id = "branch-resume-nil-#{System.unique_integer([:positive])}"
+
+    mfa_sub = FC.new() |> FC.add(:mfa_routed, {__MODULE__, :add, [1]})
+
+    chain =
+      FC.new()
+      |> FC.add(:guarded, {__MODULE__, :guarded, []}, on_error: :halt, args: [gate: gate])
+      |> FC.add_branch(:route, [{fn _ -> true end, mfa_sub}])
+      |> FC.add(:closure_tail, fn n -> {:ok, n} end)
+
+    assert {:error, :gate_closed} = FC.run(chain, 1, store: ETS, run_id: run_id)
+
+    # Routes are MFA-only and default is nil, so the branch itself is
+    # resumable; the trailing closure step is what blocks resume.
+    assert_raise SuperWorker.FunctionChain.NotResumableError, ~r/:closure_tail/, fn ->
+      FC.resume(chain, run_id: run_id, store: ETS)
+    end
+  end
+
   # ── Test helpers ──────────────────────────────────────────────────────
 
   def add(value, extra), do: {:ok, value + extra}

@@ -165,13 +165,15 @@ defmodule SuperWorker.Pool.FunctionChainTest do
   end
 
   test "invalid worker_opts fail init" do
-    assert {:error, {:missing, :chain}} = ChainWorker.init([])
-    assert {:error, {:invalid, {:chain, :not_a_chain}}} = ChainWorker.init(chain: :not_a_chain)
+    assert {:error, {:invalid_options, {:missing, :chain}}} = ChainWorker.init([])
 
-    assert {:error, {:invalid, {:on_error, :boom}}} =
+    assert {:error, {:invalid_options, {:chain, :not_a_chain}}} =
+             ChainWorker.init(chain: :not_a_chain)
+
+    assert {:error, {:invalid_options, {:on_error, :boom}}} =
              ChainWorker.init(on_error: :boom, chain: FunctionChain.new())
 
-    assert {:error, {:invalid, {:run_opts, :bad}}} =
+    assert {:error, {:invalid_options, {:run_opts, :bad}}} =
              ChainWorker.init(chain: FunctionChain.new(), run_opts: :bad)
   end
 end

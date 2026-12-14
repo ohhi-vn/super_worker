@@ -46,7 +46,10 @@ defmodule SuperWorker.FunctionChain do
 
   Raised exceptions are rescued by default (`rescue_exceptions: true`) and
   normalized to `{:error, {:exception, exception, stacktrace}}`, then handled
-  through the same `on_error` logic. Any return other than
+  through the same `on_error` logic; `throw`/`exit` from a step, predicate,
+  parallel branch, join fun, or arg resolver are likewise normalized to
+  `{:error, {kind, reason}}` instead of propagating to the caller (they
+  propagate only with `rescue_exceptions: false`). Any return other than
   `{:ok, _}`/`{:error, _}` becomes `{:error, {:invalid_return, value}}`.
 
   ## Return value contract
@@ -270,7 +273,7 @@ defmodule SuperWorker.FunctionChain do
       default: Keyword.get(opts, :default)
     }
 
-    %{chain | steps: chain.steps ++ [step]}
+    append_step(chain, step)
   end
 
   @doc """
@@ -442,8 +445,16 @@ defmodule SuperWorker.FunctionChain do
           reason = Keyword.get(run_opts, :__resume_reason__) || {:retry_exhausted, step.id}
           handle_step_error(step, reason, data, rest, chain, run_opts, acc)
         else
-          args = resolve_args(step, data, run_opts, acc)
-          do_invoke(step, data, args, rest, chain, run_opts, acc)
+          case safe_resolve_args(step, data, run_opts, acc) do
+            {:ok, args} ->
+              do_invoke(step, data, args, rest, chain, run_opts, acc)
+
+            {:error, reason} ->
+              # Count the failed resolution as an attempt so retry budgets
+              # still terminate when an arg resolver keeps failing.
+              acc = %{acc | attempt: acc.attempt + 1}
+              handle_step_error(step, reason, data, rest, chain, run_opts, acc)
+          end
         end
 
       {:skip, forwarded} ->
@@ -517,6 +528,13 @@ defmodule SuperWorker.FunctionChain do
           else
             reraise e, __STACKTRACE__
           end
+      catch
+        kind, reason ->
+          if chain.opts.rescue_exceptions do
+            {:error, {kind, reason}}
+          else
+            :erlang.raise(kind, reason, __STACKTRACE__)
+          end
       end
 
     duration = System.monotonic_time() - started
@@ -550,6 +568,20 @@ defmodule SuperWorker.FunctionChain do
     end
   end
 
+  defp retry_step(step, data, rest, chain, run_opts, acc, retry_delay) do
+    emit_step(chain, step, acc, run_opts, [:retry], [attempt: acc.attempt + 1], %{})
+
+    if retry_delay > 0, do: Process.sleep(retry_delay)
+
+    case safe_resolve_args(step, data, run_opts, acc) do
+      {:ok, args} ->
+        do_invoke(step, data, args, rest, chain, run_opts, acc)
+
+      {:error, reason} ->
+        {:error, reason, failure_meta(acc, step, reason, data)}
+    end
+  end
+
   defp normalize_step_result(result = {:ok, _}), do: result
   defp normalize_step_result(result = {:error, _}), do: result
   defp normalize_step_result(other), do: {:error, {:invalid_return, other}}
@@ -567,12 +599,7 @@ defmodule SuperWorker.FunctionChain do
         run_steps(rest, data, chain, run_opts, bump(acc, step, data))
 
       :retry when acc.attempt <= max_retries ->
-        emit_step(chain, step, acc, run_opts, [:retry], [attempt: acc.attempt + 1], %{})
-
-        if retry_delay > 0, do: Process.sleep(retry_delay)
-
-        args = resolve_args(step, data, run_opts, acc)
-        do_invoke(step, data, args, rest, chain, run_opts, acc)
+        retry_step(step, data, rest, chain, run_opts, acc, retry_delay)
 
       :retry ->
         case step.on_retry_exhausted do
@@ -596,6 +623,8 @@ defmodule SuperWorker.FunctionChain do
              run(sub_chain, data, inherit_opts(chain, run_opts))
            rescue
              e -> {:error, {:exception, e, __STACKTRACE__}}
+           catch
+             kind, reason -> {:error, {kind, reason}}
            end}
         end,
         max_concurrency: step.max_concurrency,
@@ -654,15 +683,19 @@ defmodule SuperWorker.FunctionChain do
       {:error, reason} -> {:error, reason}
       value -> {:ok, value}
     end
+  rescue
+    e -> {:error, {:exception, e, __STACKTRACE__}}
+  catch
+    kind, reason -> {:error, {kind, reason}}
   end
 
   defp run_branch(%BranchStep{routes: routes, default: default}, data, chain, run_opts) do
     case match_route(routes, data) do
       {:match, sub_chain} ->
-        normalize_result(run(sub_chain, data, inherit_opts(chain, run_opts)))
+        safe_sub_run(sub_chain, data, chain, run_opts)
 
       :no_match when default != nil ->
-        normalize_result(run(default, data, inherit_opts(chain, run_opts)))
+        safe_sub_run(default, data, chain, run_opts)
 
       :no_match ->
         {:error, {:no_matching_branch, data}}
@@ -686,6 +719,27 @@ defmodule SuperWorker.FunctionChain do
   defp normalize_result({:error, reason}), do: {:error, reason}
   defp normalize_result({:error, reason, _meta}), do: {:error, reason}
 
+  # Runs a routed sub-chain, converting throws/exits (and, when the parent
+  # chain rescues exceptions, raises) from any remaining user-fun call
+  # sites into the preserved-cause error form instead of crashing the caller.
+  defp safe_sub_run(sub_chain, data, chain, run_opts) do
+    normalize_result(run(sub_chain, data, inherit_opts(chain, run_opts)))
+  rescue
+    e ->
+      if chain.opts.rescue_exceptions do
+        {:error, {:exception, e, __STACKTRACE__}}
+      else
+        reraise e, __STACKTRACE__
+      end
+  catch
+    kind, reason ->
+      if chain.opts.rescue_exceptions do
+        {:error, {kind, reason}}
+      else
+        :erlang.raise(kind, reason, __STACKTRACE__)
+      end
+  end
+
   # Nested chains (branches/parallel sub-chains) inherit the parent's
   # log/telemetry flags unless overridden (A6).
   defp inherit_opts(chain, run_opts) do
@@ -705,6 +759,8 @@ defmodule SuperWorker.FunctionChain do
     pred.(data)
   rescue
     e -> {:error, {:exception, e, __STACKTRACE__}}
+  catch
+    kind, reason -> {:error, {kind, reason}}
   end
 
   # ══════════════════════════════════════════════════════════════════════
@@ -738,11 +794,21 @@ defmodule SuperWorker.FunctionChain do
     {:skip, fun.(data)}
   rescue
     e -> {:predicate_error, {:exception, e, __STACKTRACE__}}
+  catch
+    kind, reason -> {:predicate_error, {kind, reason}}
   end
 
   # ══════════════════════════════════════════════════════════════════════
   # Argument resolution
   # ══════════════════════════════════════════════════════════════════════
+
+  defp safe_resolve_args(step, value, run_opts, acc) do
+    {:ok, resolve_args(step, value, run_opts, acc)}
+  rescue
+    e -> {:error, {:exception, e, __STACKTRACE__}}
+  catch
+    kind, reason -> {:error, {kind, reason}}
+  end
 
   defp resolve_args(step = %Step{}, value, run_opts, acc) do
     override =
@@ -1121,6 +1187,8 @@ defmodule SuperWorker.FunctionChain do
 
     chain
   end
+
+  defp resolve_chain_steps!(nil, _resolver), do: nil
 
   defp resolve_chain_steps!(chain, resolver) when is_function(resolver, 1) do
     %{chain | steps: Enum.map(chain.steps, &resolve_step!(&1, resolver))}

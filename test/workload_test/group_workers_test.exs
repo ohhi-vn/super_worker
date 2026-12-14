@@ -11,7 +11,7 @@ defmodule SuperWorker.Supervisor.GroupWorkloadTest do
 
   alias SuperWorker.Supervisor, as: Sup
 
-  @moduletag :capture_log
+  @moduletag capture_log: true, workload: true
   @default_timeout 30_000
 
   # ---------------------------------------------------------------------------
@@ -269,8 +269,19 @@ defmodule SuperWorker.Supervisor.GroupWorkloadTest do
     end
 
     # Crash one worker
+    {:ok, crash_pid} = Sup.get_pid_group_worker(sup_id, group_id, :crash_target)
     Sup.send_to_group_worker(sup_id, group_id, :crash_target, {:raise, "crash"})
-    Process.sleep(300)
+
+    WaitUntil.wait_until(
+      fn ->
+        case Sup.get_pid_group_worker(sup_id, group_id, :crash_target) do
+          {:ok, pid} -> pid != crash_pid
+          _ -> false
+        end
+      end,
+      timeout: 30_000,
+      message: "crash_target restarted with a new pid"
+    )
 
     # Siblings must still have their state
     sibling_ok =
@@ -306,8 +317,18 @@ defmodule SuperWorker.Supervisor.GroupWorkloadTest do
     Sup.send_to_group_worker(sup_id, group_id, :w, {:get, :k, self()})
     assert_receive {:result, :hello}, 1_000
 
+    {:ok, pid_before} = Sup.get_pid_group_worker(sup_id, group_id, :w)
     Sup.restart_group_worker(sup_id, group_id, :w)
-    Process.sleep(200)
+
+    WaitUntil.wait_until(
+      fn ->
+        case Sup.get_pid_group_worker(sup_id, group_id, :w) do
+          {:ok, pid} -> pid != pid_before
+          _ -> false
+        end
+      end,
+      message: "worker restarted via API with a new pid"
+    )
 
     Sup.send_to_group_worker(sup_id, group_id, :w, {:get, :k, self()})
     assert_receive {:result, nil}, 1_000
@@ -337,8 +358,20 @@ defmodule SuperWorker.Supervisor.GroupWorkloadTest do
     assert_receive {:result, :hello}, 1_000
 
     # Trigger crash
+    {:ok, pid_before} = Sup.get_pid_group_worker(sup_id, group_id, 1)
+
     Sup.send_to_group_worker(sup_id, group_id, :crash_worker, {:raise, "trigger one_for_all"})
-    Process.sleep(500)
+
+    WaitUntil.wait_until(
+      fn ->
+        case Sup.get_pid_group_worker(sup_id, group_id, 1) do
+          {:ok, pid} -> pid != pid_before
+          _ -> false
+        end
+      end,
+      timeout: 30_000,
+      message: "worker 1 restarted by one_for_all with a new pid"
+    )
 
     # Worker 1 must have restarted — state should be nil
     assert wait_for_worker(sup_id, group_id, 1), "worker 1 did not restart"
@@ -371,8 +404,19 @@ defmodule SuperWorker.Supervisor.GroupWorkloadTest do
     Sup.send_to_group_worker(sup_id, group_id, 1, {:get, :test, self()})
     assert_receive {:result, :hello}, 1_000
 
+    {:ok, pid_before} = Sup.get_pid_group_worker(sup_id, group_id, 1)
     Sup.restart_group(sup_id, group_id)
-    Process.sleep(500)
+
+    WaitUntil.wait_until(
+      fn ->
+        case Sup.get_pid_group_worker(sup_id, group_id, 1) do
+          {:ok, pid} -> pid != pid_before
+          _ -> false
+        end
+      end,
+      timeout: 30_000,
+      message: "worker 1 restarted by restart_group with a new pid"
+    )
 
     # State must be gone after restart (sample check)
     Sup.send_to_group_worker(sup_id, group_id, 1, {:get, :test, self()})

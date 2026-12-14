@@ -1,0 +1,640 @@
+Finding suitable PLTs
+Checking PLT...
+[:benchee, :compiler, :deep_merge, :elixir, :et, :kernel, :logger, :observer, :runtime_tools, :statistex, :stdlib, :stream_data, :super_worker, :telemetry, :wx]
+Looking up modules in dialyxir_erlang-29.1.2_elixir-1.20.5_deps-dev.plt
+Looking up modules in dialyxir_erlang-29.1.2_elixir-1.20.5.plt
+Finding applications for dialyxir_erlang-29.1.2_elixir-1.20.5.plt
+Finding modules for dialyxir_erlang-29.1.2_elixir-1.20.5.plt
+Removing 6 modules from dialyxir_erlang-29.1.2_elixir-1.20.5.plt
+Checking 488 modules in dialyxir_erlang-29.1.2_elixir-1.20.5.plt
+Adding 6 modules to dialyxir_erlang-29.1.2_elixir-1.20.5.plt
+done in 0m10.05s
+Finding applications for dialyxir_erlang-29.1.2_elixir-1.20.5_deps-dev.plt
+Finding modules for dialyxir_erlang-29.1.2_elixir-1.20.5_deps-dev.plt
+Copying dialyxir_erlang-29.1.2_elixir-1.20.5.plt to dialyxir_erlang-29.1.2_elixir-1.20.5_deps-dev.plt
+Looking up modules in dialyxir_erlang-29.1.2_elixir-1.20.5_deps-dev.plt
+Checking 494 modules in dialyxir_erlang-29.1.2_elixir-1.20.5_deps-dev.plt
+Adding 501 modules to dialyxir_erlang-29.1.2_elixir-1.20.5_deps-dev.plt
+done in 0m38.87s
+No :ignore_warnings opt specified in mix.exs and default does not exist.
+
+Starting Dialyzer
+[
+  check_plt: false,
+  init_plt: ~c"/Volumes/Manh500G1/Ohhi_Ext/OSS_Lib/super_worker/_build/dev/dialyxir_erlang-29.1.2_elixir-1.20.5_deps-dev.plt",
+  files: [~c"/Volumes/Manh500G1/Ohhi_Ext/OSS_Lib/super_worker/_build/dev/lib/super_worker/ebin/Elixir.SuperWorker.Pool.Middleware.Telemetry.beam",
+   ~c"/Volumes/Manh500G1/Ohhi_Ext/OSS_Lib/super_worker/_build/dev/lib/super_worker/ebin/Elixir.SuperWorker.FunctionChain.Store.beam",
+   ~c"/Volumes/Manh500G1/Ohhi_Ext/OSS_Lib/super_worker/_build/dev/lib/super_worker/ebin/Elixir.SuperWorker.Supervisor.Looper.beam",
+   ~c"/Volumes/Manh500G1/Ohhi_Ext/OSS_Lib/super_worker/_build/dev/lib/super_worker/ebin/Elixir.SuperWorker.FunctionChain.beam",
+   ~c"/Volumes/Manh500G1/Ohhi_Ext/OSS_Lib/super_worker/_build/dev/lib/super_worker/ebin/Elixir.SuperWorker.Supervisor.Constants.Types.beam",
+   ...],
+  ...
+]
+Total errors: 36, Skipped: 0, Unnecessary Skips: 0
+done in 0m2.12s
+lib/config_loader/bootstrap.ex:138:51:call
+The function call will not succeed.
+
+SuperWorker.Supervisor.add_group(_sup_id :: any(), _group_options :: [{atom(), _}, ...])
+
+will never return since the 2nd arguments differ
+from the success typing arguments:
+
+(atom(), [atom() | Keyword.t()])
+
+________________________________________________________________________________
+lib/config_loader/bootstrap.ex:160:51:call
+The function call will not succeed.
+
+SuperWorker.Supervisor.add_chain(_sup_id :: any(), _chain_options :: [{atom(), _}, ...])
+
+will never return since the 2nd arguments differ
+from the success typing arguments:
+
+(atom(), [atom() | Keyword.t()])
+
+________________________________________________________________________________
+lib/config_loader/bootstrap.ex:211:8:unused_fun
+Function add_group_workers/3 will never be called.
+________________________________________________________________________________
+lib/config_loader/bootstrap.ex:241:8:unused_fun
+Function add_group_worker/4 will never be called.
+________________________________________________________________________________
+lib/config_loader/bootstrap.ex:264:8:unused_fun
+Function add_chain_workers/3 will never be called.
+________________________________________________________________________________
+lib/config_loader/bootstrap.ex:294:8:unused_fun
+Function add_chain_worker/4 will never be called.
+________________________________________________________________________________
+lib/supervisor/chain/chain.ex:461:pattern_match
+The pattern can never match the type.
+
+Pattern:
+{:ok, _status}
+
+Type:
+{:error, :unknown_worker}
+
+________________________________________________________________________________
+lib/supervisor/chain/chain.ex:477:61:call
+The function call will not succeed.
+
+SuperWorker.Supervisor.Chain.Messaging.send_next(
+  _chain :: %SuperWorker.Supervisor.Chain{:table => atom() | :ets.tid(), _ => _},
+  number(),
+  _message :: %SuperWorker.Supervisor.Message{
+    :data => _,
+    :from => pid(),
+    :id => pos_integer(),
+    :to => nil,
+    :type => :chain_message | :new_data
+  }
+)
+
+breaks the contract
+(SuperWorker.Supervisor.Chain.t(), pos_integer(), SuperWorker.Supervisor.Message.t()) ::
+  {:ok, atom()} | {:error, atom() | {atom(), any()}}
+
+________________________________________________________________________________
+lib/supervisor/looper.ex:172:29:call
+The function call will not succeed.
+
+SuperWorker.Supervisor.Looper.start_worker(
+  _state :: %{:table => atom() | :ets.tid(), _ => _},
+  _message :: %SuperWorker.Supervisor.Message{
+    :data => %SuperWorker.Supervisor.Worker{},
+    :type => :start_worker,
+    _ => _
+  },
+  _worker :: %SuperWorker.Supervisor.Worker{
+    :id => _,
+    :type => :chain | :group | :standalone,
+    _ => _
+  }
+)
+
+will never return since the 2nd arguments differ
+from the success typing arguments:
+
+(
+  any(),
+  %SuperWorker.Supervisor.Message{
+    :data => _,
+    :from => atom() | pid(),
+    :id => reference(),
+    :to => atom() | pid(),
+    :type => :internal_api | :public_api
+  },
+  any()
+)
+
+________________________________________________________________________________
+lib/supervisor/looper.ex:179:32:call
+The function call will not succeed.
+
+SuperWorker.Supervisor.ApiHelper.api_response(
+  _message :: %SuperWorker.Supervisor.Message{
+    :data => %SuperWorker.Supervisor.Worker{},
+    :type => :start_worker,
+    _ => _
+  },
+  {:error, :chain_not_found | :group_not_found | :worker_already_exists}
+)
+
+breaks the contract
+(SuperWorker.Supervisor.Message.t(), any()) :: :ok | {:error, :no_receiver}
+
+________________________________________________________________________________
+lib/supervisor/looper.ex:207:28:call
+The function call will not succeed.
+
+SuperWorker.Supervisor.ApiHelper.api_response(
+  _message :: %SuperWorker.Supervisor.Message{
+    :data => {_, _},
+    :type => :broadcast_to_group,
+    _ => _
+  },
+  _result :: {:error, :not_found | :wrong_table_type | [any()]} | {:ok, :sent}
+)
+
+breaks the contract
+(SuperWorker.Supervisor.Message.t(), any()) :: :ok | {:error, :no_receiver}
+
+________________________________________________________________________________
+lib/supervisor/looper.ex:222:32:call
+The function call will not succeed.
+
+SuperWorker.Supervisor.ApiHelper.api_response(
+  _message :: %SuperWorker.Supervisor.Message{
+    :data => {_, _, _},
+    :type => :send_to_group,
+    _ => _
+  },
+  :ok
+)
+
+breaks the contract
+(SuperWorker.Supervisor.Message.t(), any()) :: :ok | {:error, :no_receiver}
+
+________________________________________________________________________________
+lib/supervisor/looper.ex:229:32:call
+The function call will not succeed.
+
+SuperWorker.Supervisor.ApiHelper.api_response(
+  _message :: %SuperWorker.Supervisor.Message{
+    :data => {_, _, _},
+    :type => :send_to_group,
+    _ => _
+  },
+  {:error,
+   :chain_not_found
+   | :group_not_found
+   | :not_found
+   | :supervisor_not_found
+   | :worker_not_found}
+)
+
+breaks the contract
+(SuperWorker.Supervisor.Message.t(), any()) :: :ok | {:error, :no_receiver}
+
+________________________________________________________________________________
+lib/supervisor/looper.ex:257:28:call
+The function call will not succeed.
+
+SuperWorker.Supervisor.ApiHelper.api_response(
+  _message :: %SuperWorker.Supervisor.Message{
+    :data => {_, _},
+    :type => :restart_group_worker,
+    _ => _
+  },
+  _result ::
+    :ok
+    | {:error,
+       :chain_not_found
+       | :group_not_found
+       | :not_found
+       | :supervisor_not_found
+       | :worker_not_found
+       | {:spawn_failed, _}}
+)
+
+breaks the contract
+(SuperWorker.Supervisor.Message.t(), any()) :: :ok | {:error, :no_receiver}
+
+________________________________________________________________________________
+lib/supervisor/looper.ex:272:36:call
+The function call will not succeed.
+
+SuperWorker.Supervisor.ApiHelper.api_response(
+  _message :: %SuperWorker.Supervisor.Message{:data => _, :type => :restart_group, _ => _},
+  :ok
+)
+
+breaks the contract
+(SuperWorker.Supervisor.Message.t(), any()) :: :ok | {:error, :no_receiver}
+
+________________________________________________________________________________
+lib/supervisor/looper.ex:274:11:pattern_match_cov
+The pattern
+variable_failed
+
+can never match, because previous clauses completely cover the type
+
+  {:ok,
+   [
+     %SuperWorker.Supervisor.Worker{
+       :auto_restart_time => nil | pos_integer(),
+       :fun =>
+         nil
+         | {:fun, (... -> any)}
+         | {:gen_server, {atom(), atom(), [any()]}}
+         | {atom(), atom(), [any()]},
+       :id => _,
+       :max_restarts => pos_integer(),
+       :max_seconds => pos_integer(),
+       :name => atom(),
+       :num_workers => non_neg_integer(),
+       :order => nil | non_neg_integer(),
+       :parent => :standalone | {atom(), _},
+       :restart_strategy => atom(),
+       :supervisor => atom(),
+       :type => :chain | :group | :standalone
+     }
+   ]}
+.
+
+________________________________________________________________________________
+lib/supervisor/looper.ex:283:32:call
+The function call will not succeed.
+
+SuperWorker.Supervisor.ApiHelper.api_response(
+  _message :: %SuperWorker.Supervisor.Message{:data => _, :type => :restart_group, _ => _},
+  {:error,
+   :chain_not_found
+   | :group_not_found
+   | :not_found
+   | :supervisor_not_found
+   | :worker_not_found}
+)
+
+breaks the contract
+(SuperWorker.Supervisor.Message.t(), any()) :: :ok | {:error, :no_receiver}
+
+________________________________________________________________________________
+lib/supervisor/looper.ex:313:28:call
+The function call will not succeed.
+
+SuperWorker.Supervisor.ApiHelper.api_response(
+  _message :: %SuperWorker.Supervisor.Message{
+    :data => {_, _},
+    :type => :send_to_group_random,
+    _ => _
+  },
+  _result ::
+    :ok
+    | {:error,
+       :chain_not_found
+       | :group_not_found
+       | :no_worker
+       | :not_found
+       | :supervisor_not_found
+       | :worker_not_found
+       | :wrong_table_type}
+)
+
+breaks the contract
+(SuperWorker.Supervisor.Message.t(), any()) :: :ok | {:error, :no_receiver}
+
+________________________________________________________________________________
+lib/supervisor/looper.ex:332:43:call
+The function call will not succeed.
+
+SuperWorker.Supervisor.Chain.Messaging.new_data(
+  _chain :: any(),
+  _message :: %SuperWorker.Supervisor.Message{
+    :data => _,
+    :type => :add_data_to_chain,
+    _ => _
+  }
+)
+
+will never return since the success typing is:
+(
+  %SuperWorker.Supervisor.Chain{
+    :finished_callback => nil | {:fun, (... -> any)} | {atom(), atom(), [any()]},
+    :id => _,
+    :queue_length => pos_integer(),
+    :restart_strategy => :one_for_all | :one_for_one | :rest_for_one,
+    :send_type => :broadcast | :partition | :random | :round_robin,
+    :supervisor => atom(),
+    :table => atom() | :ets.tid()
+  },
+  %SuperWorker.Supervisor.Message{
+    :data => _,
+    :from => atom() | pid(),
+    :id => reference(),
+    :to => atom() | pid(),
+    :type => :internal_api | :public_api
+  }
+) ::
+  {:error, :invalid_callback | :no_live_replica | :send_failed | {atom(), _}}
+  | {:ok, :callback_executed | :no_callback | :sent_to_many | :sent_to_one}
+
+and the contract is
+(SuperWorker.Supervisor.Chain.t(), SuperWorker.Supervisor.Message.t()) ::
+  {:ok, atom()} | {:error, atom() | {atom(), any()}}
+
+________________________________________________________________________________
+lib/supervisor/looper.ex:346:28:call
+The function call will not succeed.
+
+SuperWorker.Supervisor.ApiHelper.api_response(
+  _message :: %SuperWorker.Supervisor.Message{
+    :data => {_, _},
+    :type => :add_data_to_chain,
+    _ => _
+  },
+  _result :: {:error, :cannot_send}
+)
+
+breaks the contract
+(SuperWorker.Supervisor.Message.t(), any()) :: :ok | {:error, :no_receiver}
+
+________________________________________________________________________________
+lib/supervisor/looper.ex:369:28:call
+The function call will not succeed.
+
+SuperWorker.Supervisor.ApiHelper.api_response(
+  _message :: %SuperWorker.Supervisor.Message{
+    :data => {_, _},
+    :type => :send_to_standalone_worker,
+    _ => _
+  },
+  _result ::
+    :ok
+    | {:error,
+       :chain_not_found
+       | :group_not_found
+       | :not_found
+       | :supervisor_not_found
+       | :worker_not_found
+       | :wrong_table_type}
+)
+
+breaks the contract
+(SuperWorker.Supervisor.Message.t(), any()) :: :ok | {:error, :no_receiver}
+
+________________________________________________________________________________
+lib/supervisor/looper.ex:394:28:call
+The function call will not succeed.
+
+SuperWorker.Supervisor.ApiHelper.api_response(
+  _message :: %SuperWorker.Supervisor.Message{:data => _, :type => :remove_chain, _ => _},
+  _result :: :ok | {:error, :not_found | :wrong_table_type}
+)
+
+breaks the contract
+(SuperWorker.Supervisor.Message.t(), any()) :: :ok | {:error, :no_receiver}
+
+________________________________________________________________________________
+lib/supervisor/looper.ex:413:28:call
+The function call will not succeed.
+
+SuperWorker.Supervisor.ApiHelper.api_response(
+  _message :: %SuperWorker.Supervisor.Message{:data => _, :type => :group_exists, _ => _},
+  _result :: boolean()
+)
+
+breaks the contract
+(SuperWorker.Supervisor.Message.t(), any()) :: :ok | {:error, :no_receiver}
+
+________________________________________________________________________________
+lib/supervisor/looper.ex:432:28:call
+The function call will not succeed.
+
+SuperWorker.Supervisor.ApiHelper.api_response(
+  _message :: %SuperWorker.Supervisor.Message{
+    :data => _,
+    :type => :count_workers_in_group,
+    _ => _
+  },
+  _result :: {:error, :group_not_found} | {:ok, non_neg_integer()}
+)
+
+breaks the contract
+(SuperWorker.Supervisor.Message.t(), any()) :: :ok | {:error, :no_receiver}
+
+________________________________________________________________________________
+lib/supervisor/looper.ex:452:13:pattern_match_cov
+The pattern
+variable_error
+
+can never match, because previous clauses completely cover the type
+
+  {:ok,
+   [
+     %SuperWorker.Supervisor.Worker{
+       :auto_restart_time => nil | pos_integer(),
+       :fun =>
+         nil
+         | {:fun, (... -> any)}
+         | {:gen_server, {atom(), atom(), [any()]}}
+         | {atom(), atom(), [any()]},
+       :id => _,
+       :max_restarts => pos_integer(),
+       :max_seconds => pos_integer(),
+       :name => atom(),
+       :num_workers => non_neg_integer(),
+       :order => nil | non_neg_integer(),
+       :parent => :standalone | {atom(), _},
+       :restart_strategy => atom(),
+       :supervisor => atom(),
+       :type => :chain | :group | :standalone
+     }
+   ]}
+.
+
+________________________________________________________________________________
+lib/supervisor/looper.ex:464:28:call
+The function call will not succeed.
+
+SuperWorker.Supervisor.ApiHelper.api_response(
+  _message :: %SuperWorker.Supervisor.Message{:data => _, :type => :remove_group, _ => _},
+  _result :: {:error, :not_found | :wrong_table_type} | {:ok, :deleted}
+)
+
+breaks the contract
+(SuperWorker.Supervisor.Message.t(), any()) :: :ok | {:error, :no_receiver}
+
+________________________________________________________________________________
+lib/supervisor/looper.ex:487:28:call
+The function call will not succeed.
+
+SuperWorker.Supervisor.ApiHelper.api_response(
+  _message :: %SuperWorker.Supervisor.Message{
+    :data => {_, _},
+    :type => :remove_group_worker,
+    _ => _
+  },
+  _result ::
+    {:error,
+     :chain_not_found
+     | :group_not_found
+     | :not_found
+     | :supervisor_not_found
+     | :worker_not_found
+     | :wrong_table_type}
+    | {:ok, :worker_removed}
+)
+
+breaks the contract
+(SuperWorker.Supervisor.Message.t(), any()) :: :ok | {:error, :no_receiver}
+
+________________________________________________________________________________
+lib/supervisor/looper.ex:516:28:call
+The function call will not succeed.
+
+SuperWorker.Supervisor.ApiHelper.api_response(
+  _message :: %SuperWorker.Supervisor.Message{
+    :data => {_, _},
+    :type => :get_worker_pid,
+    _ => _
+  },
+  _result ::
+    {:error,
+     :chain_not_found
+     | :group_not_found
+     | :not_found
+     | :supervisor_not_found
+     | :worker_not_found
+     | :wrong_table_type}
+    | {:ok, _}
+)
+
+breaks the contract
+(SuperWorker.Supervisor.Message.t(), any()) :: :ok | {:error, :no_receiver}
+
+________________________________________________________________________________
+lib/supervisor/looper.ex:535:28:call
+The function call will not succeed.
+
+SuperWorker.Supervisor.ApiHelper.api_response(
+  _message :: %SuperWorker.Supervisor.Message{
+    :data => _,
+    :type => :count_workers_in_chain,
+    _ => _
+  },
+  _result :: {:error, :chain_not_found} | {:ok, non_neg_integer()}
+)
+
+breaks the contract
+(SuperWorker.Supervisor.Message.t(), any()) :: :ok | {:error, :no_receiver}
+
+________________________________________________________________________________
+lib/supervisor/looper.ex:558:28:call
+The function call will not succeed.
+
+SuperWorker.Supervisor.ApiHelper.api_response(
+  _message :: %SuperWorker.Supervisor.Message{
+    :data => {_, _},
+    :type => :remove_chain_worker,
+    _ => _
+  },
+  _result :: :ok | {:error, :not_found | :worker_not_found | :wrong_table_type}
+)
+
+breaks the contract
+(SuperWorker.Supervisor.Message.t(), any()) :: :ok | {:error, :no_receiver}
+
+________________________________________________________________________________
+lib/supervisor/looper.ex:594:28:call
+The function call will not succeed.
+
+SuperWorker.Supervisor.ApiHelper.api_response(
+  _message :: %SuperWorker.Supervisor.Message{
+    :data => _,
+    :type => :remove_standalone_worker,
+    _ => _
+  },
+  _result ::
+    {:error,
+     :chain_not_found
+     | :group_not_found
+     | :not_found
+     | :supervisor_not_found
+     | :worker_not_found
+     | :wrong_table_type}
+    | {:ok, _}
+)
+
+breaks the contract
+(SuperWorker.Supervisor.Message.t(), any()) :: :ok | {:error, :no_receiver}
+
+________________________________________________________________________________
+lib/supervisor/looper.ex:609:32:call
+The function call will not succeed.
+
+SuperWorker.Supervisor.ApiHelper.api_response(
+  _message :: %SuperWorker.Supervisor.Message{:data => _, :type => :add_group, _ => _},
+  {:ok, _}
+)
+
+breaks the contract
+(SuperWorker.Supervisor.Message.t(), any()) :: :ok | {:error, :no_receiver}
+
+________________________________________________________________________________
+lib/supervisor/looper.ex:618:32:call
+The function call will not succeed.
+
+SuperWorker.Supervisor.ApiHelper.api_response(
+  _message :: %SuperWorker.Supervisor.Message{:data => _, :type => :add_group, _ => _},
+  {:error, :already_exists}
+)
+
+breaks the contract
+(SuperWorker.Supervisor.Message.t(), any()) :: :ok | {:error, :no_receiver}
+
+________________________________________________________________________________
+lib/supervisor/looper.ex:646:28:call
+The function call will not succeed.
+
+SuperWorker.Supervisor.ApiHelper.api_response(
+  _message :: %SuperWorker.Supervisor.Message{:data => _, :type => :add_chain, _ => _},
+  _result :: {:error, :already_exists} | {:ok, _}
+)
+
+breaks the contract
+(SuperWorker.Supervisor.Message.t(), any()) :: :ok | {:error, :no_receiver}
+
+________________________________________________________________________________
+lib/supervisor/looper.ex:661:8:no_return
+Function start_worker/3 has no local return.
+________________________________________________________________________________
+lib/supervisor/looper.ex:696:28:call
+The function call will not succeed.
+
+SuperWorker.Supervisor.ApiHelper.api_response(
+  _message :: %SuperWorker.Supervisor.Message{
+    :data => %SuperWorker.Supervisor.Worker{},
+    :type => :start_worker,
+    _ => _
+  },
+  _result ::
+    {:error,
+     :already_exists
+     | :chain_already_exists
+     | :group_already_exists
+     | :not_found
+     | :supervisor_already_exists
+     | :worker_already_exists
+     | {:spawn_failed, _}}
+    | {:ok, _}
+)
+
+breaks the contract
+(SuperWorker.Supervisor.Message.t(), any()) :: :ok | {:error, :no_receiver}
+
+________________________________________________________________________________
+done (warnings were emitted)
+Halting VM with exit status 2
+exit:2

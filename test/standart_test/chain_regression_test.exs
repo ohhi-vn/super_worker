@@ -154,7 +154,7 @@ defmodule SuperWorker.Supervisor.ChainRegressionTest do
         fun: {:fun, fn d -> {:next, d} end}
       })
 
-    assert {:error, :already_exists} =
+    assert {:error, :worker_already_exists} =
              Chain.add_worker(chain, %Worker{
                id: :m,
                type: :chain,

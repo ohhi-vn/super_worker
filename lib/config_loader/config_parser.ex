@@ -33,7 +33,7 @@ defmodule SuperWorker.ConfigLoader.ConfigParser do
     ]
   ```
   """
-  @spec load() :: :ok | {:error, list()}
+  @spec load() :: :ok | {:error, {:invalid_options, list()}}
   def load do
     SuperWorker.Log.debug(fn ->
       "SuperWorker, ConfigParser, loading all supervisor configurations."
@@ -59,7 +59,7 @@ defmodule SuperWorker.ConfigLoader.ConfigParser do
 
     case errors do
       [] -> :ok
-      errors -> {:error, errors}
+      errors -> {:error, {:invalid_options, errors}}
     end
   end
 

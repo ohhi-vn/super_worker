@@ -35,7 +35,7 @@ defmodule SuperWorker.Supervisor.ApiHelper do
     receive do
       {^ref, result} -> result
     after
-      timeout -> {:error, :api_timeout}
+      timeout -> {:error, :timeout}
     end
   end
 

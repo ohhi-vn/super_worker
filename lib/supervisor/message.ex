@@ -20,7 +20,8 @@ defmodule SuperWorker.Supervisor.Message do
           id: reference,
           from: pid | atom | nil,
           to: pid | atom | nil,
-          type: :internal_api | :public_api,
+          # API message type atom (e.g. :start_worker), set by new/3.
+          type: atom(),
           data: any
         }
 

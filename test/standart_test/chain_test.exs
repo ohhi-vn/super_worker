@@ -353,7 +353,7 @@ defmodule SuperWorker.Supervisor.ChainTest do
     {:ok, chain} = Db.get_chain(table, chain_id)
 
     assert {:error, :worker_not_found} = Chain.restart_worker(chain, :missing)
-    assert {:error, :not_found} = Chain.kill_worker(chain, :missing)
+    assert {:error, :worker_not_found} = Chain.kill_worker(chain, :missing)
     assert false == Chain.worker_exists?(chain, :missing)
   end
 
@@ -378,16 +378,16 @@ defmodule SuperWorker.Supervisor.ChainTest do
 
   @tag :chain_check_options_invalid
   test "check_options rejects invalid restart strategy, send type and callback" do
-    assert {:error, {:invalid_restart_strategy, :bogus}} =
+    assert {:error, {:invalid_options, {:invalid_restart_strategy, :bogus}}} =
              Chain.check_options(id: :c1, restart_strategy: :bogus)
 
-    assert {:error, {:invalid_send_type, :smoke_signals}} =
+    assert {:error, {:invalid_options, {:invalid_send_type, :smoke_signals}}} =
              Chain.check_options(id: :c1, send_type: :smoke_signals)
 
-    assert {:error, {:invalid_callback, :not_a_callback}} =
+    assert {:error, {:invalid_options, {:invalid_callback, :not_a_callback}}} =
              Chain.check_options(id: :c1, finished_callback: :not_a_callback)
 
-    assert {:error, {:invalid_queue_length, 0}} =
+    assert {:error, {:invalid_options, {:invalid_queue_length, 0}}} =
              Chain.check_options(id: :c1, queue_length: 0)
   end
 
@@ -476,11 +476,28 @@ defmodule SuperWorker.Supervisor.ChainTest do
 
     Process.sleep(50)
     {:ok, w2} = Sup.get_pid_chain_worker(sup_id, chain_id, 2)
+
+    # Wait until the worker is actually queue-blocked in loop_send/4
+    # (a fixed sleep races under full-suite load: a stop consumed by the
+    # normal loop exits :normal instead of :queue_full).
+    wait_until(
+      fn ->
+        match?(
+          {:current_function, {SuperWorker.Supervisor.Chain, :loop_send, _}},
+          Process.info(w2, :current_function)
+        )
+      end,
+      250
+    )
+
     send(w2, {:stop, chain_id})
 
-    wait_until(fn ->
-      match?({:ok, pid} when pid != w2, Sup.get_pid_chain_worker(sup_id, chain_id, 2))
-    end)
+    wait_until(
+      fn ->
+        match?({:ok, pid} when pid != w2, Sup.get_pid_chain_worker(sup_id, chain_id, 2))
+      end,
+      250
+    )
 
     assert {:ok, _} = Sup.send_to_chain(sup_id, chain_id, 1)
     assert_receive {:finished, _}, 10_000
@@ -565,6 +582,424 @@ defmodule SuperWorker.Supervisor.ChainTest do
     assert {:ok, _} = Sup.send_to_chain(sup_id, chain_id, 1)
     # Worker 3 may still be draining its 6s-task backlog from before the restart.
     assert_receive {:finished, _}, 20_000
+  end
+
+  describe "restart intensity parity" do
+    test "chain worker stops restarting after the ceiling, other nodes unaffected", %{
+      sup_id: sup_id
+    } do
+      chain_id = make_ref()
+      {:ok, _} = Sup.add_chain(sup_id, id: chain_id, restart_strategy: :one_for_one)
+
+      {:ok, _} =
+        Sup.add_chain_worker(sup_id, chain_id, fn data -> {:next, data} end,
+          id: :n1,
+          restart_strategy: :permanent,
+          max_restarts: 2,
+          max_seconds: 10
+        )
+
+      {:ok, _} =
+        Sup.add_chain_worker(sup_id, chain_id, fn data -> {:next, data} end,
+          id: :n2,
+          restart_strategy: :permanent
+        )
+
+      {:ok, n2_pid} = Sup.get_pid_chain_worker(sup_id, chain_id, :n2)
+
+      # Two restarts are allowed; the third crash exhausts the budget.
+      for _ <- 1..2 do
+        {:ok, pid} = Sup.get_pid_chain_worker(sup_id, chain_id, :n1)
+        send(pid, {:kill, :boom})
+
+        wait_until(
+          fn ->
+            match?({:ok, p} when p != pid, Sup.get_pid_chain_worker(sup_id, chain_id, :n1))
+          end,
+          100
+        )
+      end
+
+      {:ok, pid3} = Sup.get_pid_chain_worker(sup_id, chain_id, :n1)
+      send(pid3, {:kill, :boom})
+
+      wait_until(
+        fn -> match?({:error, _}, Sup.get_pid_chain_worker(sup_id, chain_id, :n1)) end,
+        100
+      )
+
+      Process.sleep(200)
+      assert {:error, _} = Sup.get_pid_chain_worker(sup_id, chain_id, :n1)
+      assert {:ok, ^n2_pid} = Sup.get_pid_chain_worker(sup_id, chain_id, :n2)
+    end
+
+    test "chain auto_restart_time resumes after the ceiling", %{sup_id: sup_id} do
+      chain_id = make_ref()
+      {:ok, _} = Sup.add_chain(sup_id, id: chain_id, restart_strategy: :one_for_one)
+
+      {:ok, _} =
+        Sup.add_chain_worker(sup_id, chain_id, fn data -> {:next, data} end,
+          id: :n1,
+          restart_strategy: :permanent,
+          max_restarts: 1,
+          max_seconds: 10,
+          auto_restart_time: 150
+        )
+
+      {:ok, pid} = Sup.get_pid_chain_worker(sup_id, chain_id, :n1)
+      send(pid, {:kill, :boom})
+
+      wait_until(
+        fn -> match?({:ok, p} when p != pid, Sup.get_pid_chain_worker(sup_id, chain_id, :n1)) end,
+        100
+      )
+
+      {:ok, pid2} = Sup.get_pid_chain_worker(sup_id, chain_id, :n1)
+      send(pid2, {:kill, :boom})
+
+      wait_until(
+        fn -> match?({:error, _}, Sup.get_pid_chain_worker(sup_id, chain_id, :n1)) end,
+        100
+      )
+
+      # Cooldown resumes restarts with a fresh pid.
+      wait_until(
+        fn ->
+          match?({:ok, p} when p != pid2, Sup.get_pid_chain_worker(sup_id, chain_id, :n1))
+        end,
+        150
+      )
+    end
+
+    test "chain one_for_all respects per-worker budgets", %{sup_id: sup_id} do
+      chain_id = make_ref()
+      {:ok, _} = Sup.add_chain(sup_id, id: chain_id, restart_strategy: :one_for_all)
+
+      {:ok, _} =
+        Sup.add_chain_worker(sup_id, chain_id, fn data -> {:next, data} end,
+          id: :bad,
+          restart_strategy: :permanent,
+          max_restarts: 1,
+          max_seconds: 10
+        )
+
+      {:ok, _} =
+        Sup.add_chain_worker(sup_id, chain_id, fn data -> {:next, data} end,
+          id: :good,
+          restart_strategy: :permanent
+        )
+
+      {:ok, pid} = Sup.get_pid_chain_worker(sup_id, chain_id, :bad)
+      send(pid, {:kill, :boom})
+
+      wait_until(
+        fn ->
+          match?({:ok, p} when p != pid, Sup.get_pid_chain_worker(sup_id, chain_id, :bad))
+        end,
+        100
+      )
+
+      {:ok, pid2} = Sup.get_pid_chain_worker(sup_id, chain_id, :bad)
+      send(pid2, {:kill, :boom})
+
+      wait_until(
+        fn -> match?({:error, _}, Sup.get_pid_chain_worker(sup_id, chain_id, :bad)) end,
+        100
+      )
+
+      assert {:ok, _good} = Sup.get_pid_chain_worker(sup_id, chain_id, :good)
+    end
+
+    test "chain crash and restart emit telemetry events", %{sup_id: sup_id} do
+      test_pid = self()
+      handler_id = "chain-events-#{System.unique_integer([:positive])}"
+
+      :telemetry.attach_many(
+        handler_id,
+        [
+          [:super_worker, :supervisor, :worker_crashed],
+          [:super_worker, :supervisor, :worker_restarted]
+        ],
+        fn event, _meas, meta, _cfg -> send(test_pid, {:telemetry_event, event, meta}) end,
+        %{}
+      )
+
+      on_exit(fn -> :telemetry.detach(handler_id) end)
+
+      chain_id = make_ref()
+      {:ok, _} = Sup.add_chain(sup_id, id: chain_id, restart_strategy: :one_for_one)
+
+      {:ok, _} =
+        Sup.add_chain_worker(sup_id, chain_id, fn data -> {:next, data} end, id: :ev1)
+
+      {:ok, pid} = Sup.get_pid_chain_worker(sup_id, chain_id, :ev1)
+      send(pid, {:kill, :boom})
+
+      assert_receive {:telemetry_event, [:super_worker, :supervisor, :worker_crashed], meta},
+                     2_000
+
+      assert meta.worker_id == :ev1
+      assert_receive {:telemetry_event, [:super_worker, :supervisor, :worker_restarted], _}, 2_000
+    end
+  end
+
+  describe "graceful shutdown and removal" do
+    test "graceful chain removal kills workers and cleans routing", %{sup_id: sup_id} do
+      chain_id = make_ref()
+      parent = self()
+
+      {:ok, _} =
+        Sup.add_chain(sup_id,
+          id: chain_id,
+          restart_strategy: :one_for_one,
+          finished_callback: {:fun, fn data -> send(parent, {:finished, data}) end}
+        )
+
+      {:ok, _} = Sup.add_chain_worker(sup_id, chain_id, fn data -> {:next, data} end, id: :n1)
+      {:ok, _} = Sup.add_chain_worker(sup_id, chain_id, fn data -> {:next, data} end, id: :n2)
+      {:ok, pid1} = Sup.get_pid_chain_worker(sup_id, chain_id, :n1)
+      {:ok, pid2} = Sup.get_pid_chain_worker(sup_id, chain_id, :n2)
+
+      assert :ok = Sup.remove_chain(sup_id, chain_id, shutdown: :graceful, grace: 500)
+      wait_until(fn -> not Process.alive?(pid1) and not Process.alive?(pid2) end, 100)
+      assert {:error, _} = Sup.get_pid_chain_worker(sup_id, chain_id, :n1)
+      assert {:error, _} = Sup.count_workers_in_chain(sup_id, chain_id)
+    end
+
+    test "graceful removal of a blocked chain worker does not hang the caller", %{
+      sup_id: sup_id
+    } do
+      chain_id = make_ref()
+      {:ok, _} = Sup.add_chain(sup_id, id: chain_id, restart_strategy: :one_for_one)
+
+      blocking = fn _data ->
+        Process.sleep(60_000)
+        {:next, :never}
+      end
+
+      {:ok, _} = Sup.add_chain_worker(sup_id, chain_id, blocking, id: :blocker)
+      {:ok, _} = Sup.add_chain_worker(sup_id, chain_id, fn data -> {:next, data} end, id: :n2)
+      {:ok, pid} = Sup.get_pid_chain_worker(sup_id, chain_id, :blocker)
+
+      {:ok, _} = Sup.send_to_chain(sup_id, chain_id, :x)
+      Process.sleep(100)
+
+      started = System.monotonic_time(:millisecond)
+
+      assert :ok =
+               Sup.remove_chain_worker(sup_id, chain_id, :blocker,
+                 shutdown: :graceful,
+                 grace: 150
+               )
+
+      assert System.monotonic_time(:millisecond) - started < 3_000
+      wait_until(fn -> not Process.alive?(pid) end, 100)
+      assert {:error, _} = Sup.get_pid_chain_worker(sup_id, chain_id, :blocker)
+      assert {:ok, _n2} = Sup.get_pid_chain_worker(sup_id, chain_id, :n2)
+    end
+  end
+
+  describe "bulk add, node scaling and replacement" do
+    test "bulk add reports per-worker outcomes", %{sup_id: sup_id} do
+      chain_id = make_ref()
+      {:ok, _} = Sup.add_chain(sup_id, id: chain_id, restart_strategy: :one_for_one)
+      identity = fn data -> {:next, data} end
+      {:ok, _} = Sup.add_chain_worker(sup_id, chain_id, identity, id: :n1)
+
+      assert {:ok, outcomes} =
+               Sup.add_chain_workers(sup_id, chain_id, [
+                 {identity, [id: :n2]},
+                 {identity, [id: :n1]},
+                 {identity, [id: :n3]}
+               ])
+
+      assert outcomes == [
+               {:n2, {:ok, :n2}},
+               {:n1, {:error, :worker_already_exists}},
+               {:n3, {:ok, :n3}}
+             ]
+
+      assert {:ok, 3} = Sup.count_workers_in_chain(sup_id, chain_id)
+    end
+
+    test "chain node scale up/down preserves order, routing and forwarding", %{
+      sup_id: sup_id
+    } do
+      test_pid = self()
+      handler_id = "scale-#{System.unique_integer([:positive])}"
+
+      :telemetry.attach_many(
+        handler_id,
+        [
+          [:super_worker, :supervisor, :chain_scaled],
+          [:super_worker, :supervisor, :worker_replaced]
+        ],
+        fn event, _m, meta, _c -> send(test_pid, {:telemetry_event, event, meta}) end,
+        %{}
+      )
+
+      on_exit(fn -> :telemetry.detach(handler_id) end)
+
+      chain_id = make_ref()
+      parent = self()
+
+      {:ok, _} =
+        Sup.add_chain(sup_id,
+          id: chain_id,
+          restart_strategy: :one_for_one,
+          finished_callback: {:fun, fn data -> send(parent, {:finished, data}) end}
+        )
+
+      identity = fn data -> {:next, data} end
+      {:ok, _} = Sup.add_chain_worker(sup_id, chain_id, identity, id: :n1)
+      {:ok, _} = Sup.add_chain_worker(sup_id, chain_id, identity, id: :n2)
+      {:ok, n1_pid} = Sup.get_pid_chain_worker(sup_id, chain_id, :n1)
+      {:ok, n2_pid} = Sup.get_pid_chain_worker(sup_id, chain_id, :n2)
+
+      assert {:ok, 3} = Sup.scale_chain_worker(sup_id, chain_id, :n1, 3)
+      assert {:ok, 4} = Sup.count_workers_in_chain(sup_id, chain_id)
+      assert {:ok, _r2} = Sup.get_pid_chain_worker(sup_id, chain_id, {:multi_workers, :n1, 2})
+      assert {:ok, _r3} = Sup.get_pid_chain_worker(sup_id, chain_id, {:multi_workers, :n1, 3})
+      assert {:ok, ^n2_pid} = Sup.get_pid_chain_worker(sup_id, chain_id, :n2)
+      assert_receive {:telemetry_event, [:super_worker, :supervisor, :chain_scaled], _}, 1_000
+
+      {:ok, _} = Sup.send_to_chain(sup_id, chain_id, :hello)
+      assert_receive {:finished, :hello}, 2_000
+
+      assert {:ok, 1} = Sup.scale_chain_worker(sup_id, chain_id, :n1, 1)
+      assert {:ok, 2} = Sup.count_workers_in_chain(sup_id, chain_id)
+      assert {:ok, ^n1_pid} = Sup.get_pid_chain_worker(sup_id, chain_id, :n1)
+      assert {:error, _} = Sup.get_pid_chain_worker(sup_id, chain_id, {:multi_workers, :n1, 3})
+      assert {:ok, ^n2_pid} = Sup.get_pid_chain_worker(sup_id, chain_id, :n2)
+
+      {:ok, _} = Sup.send_to_chain(sup_id, chain_id, :again)
+      assert_receive {:finished, :again}, 2_000
+    end
+
+    test "scaling a missing chain node fails and leaves the chain unchanged", %{
+      sup_id: sup_id
+    } do
+      chain_id = make_ref()
+      {:ok, _} = Sup.add_chain(sup_id, id: chain_id, restart_strategy: :one_for_one)
+      {:ok, _} = Sup.add_chain_worker(sup_id, chain_id, fn data -> {:next, data} end, id: :n1)
+
+      assert {:error, :worker_not_found} = Sup.scale_chain_worker(sup_id, chain_id, :missing, 3)
+      assert {:ok, 1} = Sup.count_workers_in_chain(sup_id, chain_id)
+    end
+
+    test "replaced middle chain node runs the new spec in place", %{sup_id: sup_id} do
+      chain_id = make_ref()
+      parent = self()
+
+      {:ok, _} =
+        Sup.add_chain(sup_id,
+          id: chain_id,
+          restart_strategy: :one_for_one,
+          finished_callback: {:fun, fn data -> send(parent, {:finished, data}) end}
+        )
+
+      identity = fn data -> {:next, data} end
+      {:ok, _} = Sup.add_chain_worker(sup_id, chain_id, identity, id: :n1)
+      {:ok, _} = Sup.add_chain_worker(sup_id, chain_id, identity, id: :n2)
+      {:ok, _} = Sup.add_chain_worker(sup_id, chain_id, identity, id: :n3)
+      {:ok, old_pid} = Sup.get_pid_chain_worker(sup_id, chain_id, :n2)
+      {:ok, n3_pid} = Sup.get_pid_chain_worker(sup_id, chain_id, :n3)
+
+      replacement = fn data -> {:next, {:replaced, data}} end
+
+      assert {:ok, :n2} = Sup.replace_chain_worker(sup_id, chain_id, :n2, replacement, [])
+      wait_until(fn -> not Process.alive?(old_pid) end, 100)
+      assert {:ok, new_pid} = Sup.get_pid_chain_worker(sup_id, chain_id, :n2)
+      assert new_pid != old_pid
+      assert {:ok, ^n3_pid} = Sup.get_pid_chain_worker(sup_id, chain_id, :n3)
+
+      {:ok, _} = Sup.send_to_chain(sup_id, chain_id, :x)
+      assert_receive {:finished, {:replaced, :x}}, 2_000
+
+      assert {:error, :worker_not_found} =
+               Sup.replace_chain_worker(sup_id, chain_id, :missing, replacement, [])
+
+      assert {:ok, 3} = Sup.count_workers_in_chain(sup_id, chain_id)
+    end
+  end
+
+  describe "chain auto-scaling" do
+    test "backlog scales up within bounds, drained node scales down to the minimum", %{
+      sup_id: sup_id
+    } do
+      chain_id = make_ref()
+      parent = self()
+
+      {:ok, _} =
+        Sup.add_chain(sup_id,
+          id: chain_id,
+          restart_strategy: :one_for_one,
+          send_type: :round_robin,
+          queue_length: 50,
+          finished_callback: {:fun, fn data -> send(parent, {:finished, data}) end},
+          auto_scale: [%{node: :n1, min: 1, max: 3, queue_threshold: 2, cooldown_ms: 100}]
+        )
+
+      slow = fn data ->
+        Process.sleep(150)
+        {:next, data}
+      end
+
+      identity = fn data -> {:next, data} end
+      {:ok, _} = Sup.add_chain_worker(sup_id, chain_id, slow, id: :n1)
+      {:ok, _} = Sup.add_chain_worker(sup_id, chain_id, identity, id: :n2)
+
+      replica_count = fn ->
+        {:ok, chains} = Sup.list_chains(sup_id)
+        ids = chains |> Enum.find(&(&1.id == chain_id)) |> Map.get(:worker_ids)
+
+        Enum.count(ids, fn
+          :n1 -> true
+          {:multi_workers, :n1, _i} -> true
+          _ -> false
+        end)
+      end
+
+      for n <- 1..6, do: Sup.send_to_chain(sup_id, chain_id, n)
+
+      wait_until(fn -> replica_count.() == 3 end, 250)
+
+      finished =
+        for _ <- 1..6 do
+          assert_receive {:finished, result}, 10_000
+          result
+        end
+
+      assert Enum.sort(finished) == [1, 2, 3, 4, 5, 6]
+
+      # Drained past the cooldown, replicas are removed down to the minimum.
+      wait_until(fn -> replica_count.() == 1 end, 300)
+    end
+
+    test "a bogus auto-scale signal does not break forwarding", %{sup_id: sup_id} do
+      chain_id = make_ref()
+      parent = self()
+
+      {:ok, _} =
+        Sup.add_chain(sup_id,
+          id: chain_id,
+          restart_strategy: :one_for_one,
+          finished_callback: {:fun, fn data -> send(parent, {:finished, data}) end},
+          auto_scale: [%{node: :n1, min: 1, max: 2, queue_threshold: 100, cooldown_ms: 100}]
+        )
+
+      {:ok, _} = Sup.add_chain_worker(sup_id, chain_id, fn data -> {:next, data} end, id: :n1)
+
+      {:ok, info} = Sup.supervisor_info(sup_id)
+      [%{pid: partition_pid} | _] = info.partitions
+      send(partition_pid, {:chain_autoscale, :bogus_chain, :bogus_worker, 999})
+      send(partition_pid, {:chain_autoscale, chain_id, :bogus_worker, 999})
+      Process.sleep(150)
+
+      {:ok, _} = Sup.send_to_chain(sup_id, chain_id, :still_works)
+      assert_receive {:finished, :still_works}, 2_000
+      assert {:ok, 1} = Sup.count_workers_in_chain(sup_id, chain_id)
+    end
   end
 
   defp wait_until(fun, tries \\ 100) do

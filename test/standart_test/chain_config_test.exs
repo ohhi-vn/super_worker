@@ -23,22 +23,23 @@ defmodule SuperWorker.Supervisor.ChainConfigTest do
     end
 
     test "rejects invalid restart strategy" do
-      assert {:error, {:invalid_restart_strategy, :bogus}} =
+      assert {:error, {:invalid_options, {:invalid_restart_strategy, :bogus}}} =
                Config.new(id: :chain1, restart_strategy: :bogus)
     end
 
     test "rejects invalid send type" do
-      assert {:error, {:invalid_send_type, :smoke_signals}} =
+      assert {:error, {:invalid_options, {:invalid_send_type, :smoke_signals}}} =
                Config.new(id: :chain1, send_type: :smoke_signals)
     end
 
     test "rejects invalid callback" do
-      assert {:error, {:invalid_callback, "not a callback"}} =
+      assert {:error, {:invalid_options, {:invalid_callback, "not a callback"}}} =
                Config.new(id: :chain1, finished_callback: "not a callback")
     end
 
     test "rejects out of range queue length" do
-      assert {:error, {:invalid_queue_length, 0}} = Config.new(id: :chain1, queue_length: 0)
+      assert {:error, {:invalid_options, {:invalid_queue_length, 0}}} =
+               Config.new(id: :chain1, queue_length: 0)
     end
 
     test "rejects unknown options" do
@@ -67,6 +68,39 @@ defmodule SuperWorker.Supervisor.ChainConfigTest do
     test "accepts mfa callbacks" do
       {:ok, chain} = Config.new(id: :chain1, finished_callback: {String, :length, []})
       assert chain.finished_callback == {String, :length, []}
+    end
+  end
+
+  describe "auto_scale policy" do
+    test "accepts a valid policy and stores it normalized" do
+      policy = %{node: :n1, min: 1, max: 3, queue_threshold: 5, cooldown_ms: 250}
+
+      assert {:ok, %Chain{auto_scale: [^policy]}} = Config.new(id: :c, auto_scale: [policy])
+    end
+
+    test "defaults to no auto-scaling" do
+      assert {:ok, %Chain{auto_scale: []}} = Config.new(id: :c)
+    end
+
+    test "rejects invalid min/max/threshold/cooldown values" do
+      bad_policies = [
+        %{node: :n1, min: 0, max: 2, queue_threshold: 1, cooldown_ms: 100},
+        %{node: :n1, min: 3, max: 2, queue_threshold: 1, cooldown_ms: 100},
+        %{node: :n1, min: 1, max: 0, queue_threshold: 1, cooldown_ms: 100},
+        %{node: :n1, min: 1, max: 2, queue_threshold: 0, cooldown_ms: 100},
+        %{node: :n1, min: 1, max: 2, queue_threshold: 1, cooldown_ms: -1},
+        %{node: :n1, min: 1.5, max: 2, queue_threshold: 1, cooldown_ms: 100},
+        %{min: 1, max: 2, queue_threshold: 1, cooldown_ms: 100},
+        %{node: :n1, min: 1, max: 2, queue_threshold: 1},
+        %{node: :n1, min: 1, max: 2, queue_threshold: 1, cooldown_ms: 100, bogus: true}
+      ]
+
+      Enum.each(bad_policies, fn policy ->
+        assert {:error, {:invalid_options, _}} = Config.new(id: :c, auto_scale: [policy])
+      end)
+
+      assert {:error, {:invalid_options, _}} = Config.new(id: :c, auto_scale: :not_a_list)
+      assert {:error, {:invalid_options, _}} = Config.new(id: :c, auto_scale: [:not_a_policy])
     end
   end
 end

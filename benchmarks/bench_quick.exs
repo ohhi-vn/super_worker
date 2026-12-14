@@ -1,5 +1,10 @@
 #!/usr/bin/env elixir
 
+# LEGACY (2026-12-14): historical script kept for reference only. These are
+# single-run :timer.tc measurements with no repetition/variance and some rows
+# time more than their name claims, so they must NOT be used as a performance
+# gate. Superseded by benchmarks/perf_suite.exs; see benchmarks/BASELINE.md.
+#
 # Quick benchmark script - simpler version
 # Run with: mix run benchmarks/bench_quick.exs
 

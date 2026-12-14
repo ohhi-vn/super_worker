@@ -18,7 +18,7 @@ defmodule SuperWorker.Supervisor.ApiHelperTest do
     test "times out when no response" do
       message = Message.new(:response, self(), {:ok, :result})
 
-      assert {:error, :api_timeout} = ApiHelper.api_receiver(message.id, 50)
+      assert {:error, :timeout} = ApiHelper.api_receiver(message.id, 50)
     end
 
     test "ignores non-matching messages" do
@@ -99,7 +99,7 @@ defmodule SuperWorker.Supervisor.ApiHelperTest do
       server = spawn(fn -> receive do: (:never -> :ok) end)
 
       result = ApiHelper.call_api(server, :test_api, :params, 50)
-      assert result == {:error, :api_timeout}
+      assert result == {:error, :timeout}
     end
 
     test "works with registered name" do

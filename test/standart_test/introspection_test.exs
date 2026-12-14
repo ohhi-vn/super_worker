@@ -74,8 +74,8 @@ defmodule SuperWorker.Supervisor.IntrospectionTest do
       assert Enum.map(info.partitions, & &1.id) == Enum.sort(Enum.map(info.partitions, & &1.id))
     end
 
-    test "returns not_running for unknown supervisors" do
-      assert {:error, :not_running} =
+    test "returns supervisor_not_found for unknown supervisors" do
+      assert {:error, :supervisor_not_found} =
                Sup.supervisor_info(:"never_started_#{System.unique_integer()}")
     end
 
@@ -158,11 +158,11 @@ defmodule SuperWorker.Supervisor.IntrospectionTest do
       assert %{name: nil, restart_strategy: :permanent} = sa
     end
 
-    test "return not_running for dead supervisors" do
-      assert {:error, :not_running} = Sup.list_groups(:"nope_#{System.unique_integer()}")
-      assert {:error, :not_running} = Sup.list_chains(:"nope_#{System.unique_integer()}")
+    test "return supervisor_not_found for dead supervisors" do
+      assert {:error, :supervisor_not_found} = Sup.list_groups(:"nope_#{System.unique_integer()}")
+      assert {:error, :supervisor_not_found} = Sup.list_chains(:"nope_#{System.unique_integer()}")
 
-      assert {:error, :not_running} =
+      assert {:error, :supervisor_not_found} =
                Sup.list_standalone_workers(:"nope_#{System.unique_integer()}")
     end
 

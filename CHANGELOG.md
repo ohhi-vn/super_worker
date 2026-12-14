@@ -4,6 +4,92 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.0.0]
+
+### Changed
+
+- **BREAKING (restart intensity for group/chain workers)** — group and
+  chain workers now honour per-worker `:max_restarts` (default 10) within
+  `:max_seconds` (default 10) and `:auto_restart_time`, exactly like
+  standalone workers. A crash-looping group/chain worker that previously
+  restarted forever now stays stopped at its ceiling (with an
+  auto-restart timer when `:auto_restart_time` is set), under both
+  `:one_for_one` and `:one_for_all` / chain strategies. Budgets are keyed
+  per `{parent, worker_id}`. Raise `:max_restarts` to restore unbounded
+  behaviour for a specific worker.
+- **BREAKING (`SuperWorker.Supervisor.stop/3` with `:normal`)** — `:normal`
+  (and `:shutdown`) shutdown is now actually graceful instead of warning
+  and falling back to brutal `:kill`: GenServer workers run
+  `terminate/2`, fun/MFA workers receive a cooperative
+  `{:super_worker_shutdown, ref}` with bounded `:shutdown`/`:kill`
+  escalation. Callers passing `:normal` expecting the old fallback
+  timing will now wait for graceful termination (bounded per worker).
+- **BREAKING (public error shapes)** — expected-failure reasons are now
+  standardized across Supervisor, Pool, FunctionChain adapters, and
+  ConfigLoader (see the `error-contracts` spec):
+  - Pool option validation: `{:error, {:invalid, _}}` and
+    `{:error, {:missing, _}}` → `{:error, {:invalid_options, _}}` (same for
+    `SuperWorker.Pool.FunctionChain` worker init).
+  - Chain option validation: `{:invalid_restart_strategy, _}` /
+    `{:invalid_send_type, _}` / `{:invalid_callback, _}` /
+    `{:invalid_queue_length, _}` → `{:invalid_options, {:invalid_*, _}}`
+    (detail preserved).
+  - Missing-resource atoms: chain `get_worker`/`kill_worker` and chain-worker
+    pid lookup `:not_found` → `:worker_not_found`; duplicate chain worker
+    `:already_exists` → `:worker_already_exists`; duplicate group/chain add
+    `:already_exists` → `:group_already_exists` / `:chain_already_exists`;
+    remove/send/broadcast against a missing group/chain
+    `{:error, :not_found}` / `{:error, :cannot_send}` →
+    `:group_not_found` / `:chain_not_found`.
+  - Introspection on a missing supervisor (`list_groups`, `list_chains`,
+    `list_standalone_workers`, `supervisor_info`): `:not_running` →
+    `:supervisor_not_found` (`stop/3` still returns `:not_running`); API-call
+    timeouts `:api_timeout` → `:timeout`.
+  - ConfigLoader: bare `:missing_supervisor_id` / `:invalid_config_format` /
+    `:invalid_child` atoms and detailed parser reasons are now returned as
+    `{:error, {:invalid_options, detail}}` from `Parser.parse/1` and
+    `Bootstrap.start_supervisor/1`, with the original reason preserved as the
+    detail; `ConfigParser.load/0` aggregates under the same family.
+
+### Fixed
+
+- **FunctionChain** — step `throw`/`exit` (and throws from predicates,
+  parallel branches, join funs, `on_skip` replacers, and `{:call, fun}` arg
+  resolvers) are now normalized to `{:error, {kind, reason}}` under the
+  default `rescue_exceptions: true` instead of propagating to — or, for
+  parallel branches, killing — the caller. They still propagate with
+  `rescue_exceptions: false`.
+- **Supervisor groups** — `add_group` with only an `id` (no
+  `:restart_strategy`) no longer raises `KeyError` in the caller; the
+  documented `:one_for_all` default applies.
+
+### Added
+
+- **Group/chain lifecycle parity** — restart-intensity bounds and
+  `:auto_restart_time` resume for group and chain workers (see BREAKING
+  above), graceful removal/shutdown (`shutdown: :graceful` + `grace: ms`
+  trailing options on removal APIs; GenServer `terminate/2` runs, bounded
+  cooperative `{:super_worker_shutdown, ref}` → `:shutdown` → `:kill`
+  escalation for fun/MFA workers), and lifecycle observability: the
+  reserved `report_to` supervisor option now delivers
+  `{:super_worker_event, event, metadata}` messages, and matching
+  `:telemetry` events `[:super_worker, :supervisor, ...]` fire for
+  crash/restart/intensity-exhaustion/add/remove/replace/scale transitions
+  for standalone, group and chain workers.
+- **Bulk, resize and hot-swap APIs** — `add_group_workers/4` /
+  `add_chain_workers/4` (per-worker outcomes), `resize_group/6`
+  (template scale-up, deterministic largest-id-first scale-down),
+  `scale_chain_worker/6` (chain-node replicas up/down in place), and
+  `replace_group_worker/6` / `replace_chain_worker/6` (validated hot-swap
+  preserving membership/id/order). Multiprocess chain nodes and chain
+  auto-scaling via the bounded `auto_scale` chain option
+  (`%{node, min, max, queue_threshold, cooldown_ms}` per node) are now
+  implemented (previously listed as planned).
+- Workload test suites in two tiers: a small smoke tier that runs in the
+  default `mix test` (including new Pool and ConfigLoader smoke suites) and
+  the larger `:workload`-tagged tier (`mix test --only workload`) with new
+  Pool and ConfigLoader workload suites.
+
 ## [0.11.0]
 
 ### Changed

@@ -60,8 +60,7 @@ defmodule SuperWorker.ConfigLoader.Parser do
       strategy: :one_for_one
     ],
     groups: [
-      [
-        id: :my_group,
+      my_group: [
         restart_strategy: :one_for_one,
         workers: [
           [mfa: {MyModule, :my_function, [:arg1]}, options: [id: :worker1]],
@@ -70,8 +69,7 @@ defmodule SuperWorker.ConfigLoader.Parser do
       ]
     ],
     chains: [
-      [
-        id: :my_chain,
+      my_chain: [
         restart_strategy: :one_for_one,
         send_type: :round_robin,
         workers: [
@@ -106,15 +104,20 @@ defmodule SuperWorker.ConfigLoader.Parser do
 
       {:ok, parsed}
     else
-      {:error, reason} = error ->
+      {:error, reason} ->
         Logger.error("SuperWorker, Parser, failed to parse config: #{inspect(reason)}")
-        error
+        {:error, invalid_options(reason)}
     end
   end
 
   def parse(_config) do
-    {:error, :invalid_config_format}
+    {:error, {:invalid_options, :invalid_config_format}}
   end
+
+  # Public parse failures use the single {:invalid_options, detail} family;
+  # the original detailed reason is preserved as the detail.
+  defp invalid_options(reason = {:invalid_options, _}), do: reason
+  defp invalid_options(reason), do: {:invalid_options, reason}
 
   # Parses supervisor-level options
   defp parse_supervisor_options(config) do

@@ -53,7 +53,7 @@ defmodule SuperWorker.ConfigLoader.Bootstrap do
 
     if sup_id == nil do
       Logger.error("SuperWorker, Bootstrap, supervisor options must include :id")
-      {:error, :missing_supervisor_id}
+      {:error, {:invalid_options, {:missing, :id}}}
     else
       with {:ok, pid} <- start_supervisor_process(options),
            :ok <- add_children(sup_id, children) do
@@ -74,7 +74,7 @@ defmodule SuperWorker.ConfigLoader.Bootstrap do
 
   def start_supervisor(invalid) do
     Logger.error("SuperWorker, Bootstrap, invalid configuration format: #{inspect(invalid)}")
-    {:error, :invalid_config_format}
+    {:error, {:invalid_options, :invalid_config_format}}
   end
 
   # Starts the supervisor process with the given options
@@ -204,7 +204,7 @@ defmodule SuperWorker.ConfigLoader.Bootstrap do
 
   defp add_child(_sup_id, invalid) do
     Logger.error("SuperWorker, Bootstrap, invalid child: #{inspect(invalid)}")
-    {:error, :invalid_child}
+    {:error, {:invalid_options, {:invalid_child, invalid}}}
   end
 
   # Adds workers to a group

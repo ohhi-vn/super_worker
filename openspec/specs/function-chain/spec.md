@@ -8,7 +8,7 @@ Defines the result contracts SuperWorker adapters expose when running FunctionCh
 
 ### Requirement: Adapter failures exclude run-context metadata
 
-FunctionChain adapters SHALL discard the metadata element of a failed run's `{:error, reason, metadata}` result while preserving the failure reason and the adapter's existing error policy. A plain `{:error, reason}` failure SHALL receive the same handling.
+FunctionChain adapters SHALL discard the metadata element of a failed run's `{:error, reason, metadata}` result while preserving the failure reason and the adapter's existing error policy. A plain `{:error, reason}` failure SHALL receive the same handling. Step exceptions, throws, and exits SHALL surface in documented preserved-cause forms instead of crashing an owner that must stay available.
 
 #### Scenario: Pool job fails without retry classification
 
@@ -41,6 +41,11 @@ FunctionChain adapters SHALL discard the metadata element of a failed run's `{:e
 
 - **WHEN** any adapter receives a plain `{:error, reason}` chain result
 - **THEN** it applies the same failure policy and delivery contract as for a metadata-bearing failure with that reason
+
+#### Scenario: Raising step does not crash the owner
+
+- **WHEN** a step function raises, throws, or exits during a run hosted by a worker loop or pool worker
+- **THEN** the caller/callback receives the preserved-cause `{:error, _}` form and the owner process remains available for the next job
 
 ### Requirement: Successful results retain adapter-specific contracts
 

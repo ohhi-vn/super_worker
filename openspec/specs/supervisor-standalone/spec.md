@@ -5,6 +5,7 @@
 Defines the observable lifecycle, id-based lookup and messaging, restart, intensity, error, and performance contracts for supervisor standalone workers so they behave consistently and safely at scale.
 
 ## Requirements
+
 ### Requirement: Standalone worker options validation
 
 The system SHALL accept `:restart_strategy` (`:permanent` / `:transient` / `:temporary`) and positive-integer `:max_restarts`, `:max_seconds`, and `:auto_restart_time`, rejecting an invalid strategy with `{:error, {:invalid_options, detail}}`.
@@ -50,7 +51,7 @@ The system SHALL return `{:ok, id}` only when the worker process started, return
 
 ### Requirement: Standalone worker errors use a consistent contract
 
-The system SHALL return `{:error, :worker_not_found}` for send, get-pid, and remove operations on an unknown or already-removed worker id and SHALL NOT emit the legacy `:not_found` shape for standalone.
+The system SHALL return `{:error, :worker_not_found}` for send, get-pid, and remove operations on an unknown or already-removed worker id, `{:error, :worker_already_exists}` for duplicate adds, and `{:error, {:invalid_options, _}}` for invalid options — the standardized `error-contracts` families — and SHALL NOT emit legacy `:not_found` or bare-atom shapes for standalone.
 
 #### Scenario: Send to unknown worker fails
 
@@ -66,6 +67,11 @@ The system SHALL return `{:error, :worker_not_found}` for send, get-pid, and rem
 
 - **WHEN** a caller removes a missing standalone worker id
 - **THEN** the system returns `{:error, :worker_not_found}`
+
+#### Scenario: Duplicate add uses the already-exists family
+
+- **WHEN** a caller adds a standalone worker whose id already exists
+- **THEN** the system returns `{:error, :worker_already_exists}`, spawns no new process, and the original worker stays reachable
 
 ### Requirement: Standalone worker removal cleans all state
 

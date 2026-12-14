@@ -1,5 +1,10 @@
 #!/usr/bin/env elixir
 
+# LEGACY (2026-12-14): historical script kept for reference only. Several rows
+# measure setup/teardown or a fixed Process.sleep(500) (chain row) inside the
+# timed iteration, so its numbers must NOT be used as a performance gate.
+# Superseded by benchmarks/perf_suite.exs; see benchmarks/BASELINE.md.
+#
 # Benchmark script for SuperWorker
 # Run with: mix run benchmarks/bench_main.exs
 
